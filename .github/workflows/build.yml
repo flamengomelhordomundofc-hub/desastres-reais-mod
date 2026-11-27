@@ -1,4 +1,4 @@
-name: Compilar Mod Desastres Naturais Reais (Forge 1.20.1)
+name: Compilar Mod Desastres Naturais Reais v2 (Forge 1.20.1)
 
 on:
   push:
@@ -28,12 +28,12 @@ jobs:
 
       - name: Instalar Python (Pillow/NumPy) e FFmpeg
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq python3-pil python3-numpy ffmpeg
+          python3 -m pip install --quiet pillow numpy
+          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
 
-      - name: Gerar Codigo, Texturas Ultra-Realistas e Sons
+      - name: Gerar Mod v2.0 Ultra-Realista (Malhas High-Poly, Texturas 3D-Lit e Sons)
         run: |
-          /usr/bin/python3 - << 'PYEOF'
+          python3 - << 'PYEOF'
           import os, math, wave, subprocess
           import numpy as np
           from PIL import Image
@@ -50,7 +50,7 @@ jobs:
                   f.write(content.lstrip("\n"))
 
           # ==========================================================
-          # 1. GERADOR PROCEDURAL DE TEXTURAS ULTRA-REALISTAS (512x512)
+          # 1. GERADOR FOTORREALISTA DE TEXTURAS (WORLEY + FBM + LUZ 3D)
           # ==========================================================
           def periodic_noise(size, fx, fy, seed):
               rng = np.random.default_rng(seed)
@@ -71,17 +71,37 @@ jobs:
               n11 = g[y1[:, None], x1[None, :]]
               return (n00 * (1.0 - sx) + n10 * sx) * (1.0 - sy) + (n01 * (1.0 - sx) + n11 * sx) * sy
 
-          def fbm(size, bfx, bfy, octaves, seed, pers=0.53):
+          def fbm(size, bfx, bfy, octaves, seed, pers=0.54):
               total = np.zeros((size, size), dtype=np.float32)
               amp = 1.0
               norm = 0.0
               for o in range(octaves):
                   fx = min(size, max(2, bfx * (1 << o)))
                   fy = min(size, max(2, bfy * (1 << o)))
-                  total += periodic_noise(size, fx, fy, seed + o * 193) * amp
+                  total += periodic_noise(size, fx, fy, seed + o * 227) * amp
                   norm += amp
                   amp *= pers
               return total / norm
+
+          def worley_periodic(size, cells, seed):
+              rng = np.random.default_rng(seed)
+              pts = rng.random((cells, cells, 2), dtype=np.float32)
+              y = np.linspace(0.0, cells, size, endpoint=False, dtype=np.float32)
+              x = np.linspace(0.0, cells, size, endpoint=False, dtype=np.float32)
+              cy = np.floor(y).astype(np.int32)[:, None]
+              cx = np.floor(x).astype(np.int32)[None, :]
+              fy = (y - np.floor(y))[:, None]
+              fx = (x - np.floor(x))[None, :]
+              min_d2 = np.full((size, size), 10.0, dtype=np.float32)
+              for dy in (-1, 0, 1):
+                  ny = (cy + dy) % cells
+                  for dx in (-1, 0, 1):
+                      nx = (cx + dx) % cells
+                      py = pts[ny, nx, 0] + dy
+                      px = pts[ny, nx, 1] + dx
+                      d2 = (py - fy) ** 2 + (px - fx) ** 2
+                      min_d2 = np.minimum(min_d2, d2)
+              return np.clip(1.0 - np.sqrt(min_d2), 0.0, 1.0)
 
           def sample_periodic(img, u, v):
               h, w = img.shape
@@ -109,226 +129,240 @@ jobs:
                   np.clip(b, 0, 255),
                   np.clip(a, 0, 255)
               ], axis=-1).astype(np.uint8)
-              Image.fromarray(arr).save(path, optimize=True)
+              Image.fromarray(arr, "RGBA").save(path, optimize=True)
 
           def generate_textures():
               S = 512
               yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
-
-              # 1) Funil do Tornado Realista
-              wx = fbm(S, 3, 3, 4, 11)
-              wy = fbm(S, 3, 3, 4, 29)
-              base_cloud = fbm(S, 4, 4, 6, 47, 0.56)
-              streak_src = fbm(S, 12, 3, 5, 83, 0.54)
-              u_shear = xx + 1.0 * yy + 0.14 * (wx - 0.5)
-              v_shear = yy + 0.10 * (wy - 0.5)
-              clouds = sample_periodic(base_cloud, xx + 0.12 * (wx - 0.5), yy + 0.12 * (wy - 0.5))
-              streaks = sample_periodic(streak_src, u_shear, v_shear)
-              ridged = 1.0 - np.abs(2.0 * clouds - 1.0)
-              val = np.clip(0.45 * clouds + 0.35 * streaks + 0.25 * ridged, 0.0, 1.0)
-              val = smoothstep(0.18, 0.88, val)
-              r = 66.0 + 148.0 * val
-              g = 73.0 + 146.0 * val
-              b = 82.0 + 143.0 * val
-              a = 130.0 + 122.0 * smoothstep(0.12, 0.72, val)
-              save_rgba("entity/tornado_funnel.png", r, g, b, a)
-
-              # 2) Camada Externa de Vapor / Sub-vortices
-              wisp_src = fbm(S, 8, 2, 6, 131, 0.55)
-              wisp = sample_periodic(wisp_src, xx + 2.0 * yy + 0.16 * (wx - 0.5), yy + 0.09 * (wy - 0.5))
-              wisp_detail = sample_periodic(base_cloud, xx + 1.0 * yy, yy)
-              w_mask = smoothstep(0.36, 0.78, 0.65 * wisp + 0.35 * wisp_detail)
-              r = 128.0 + 96.0 * w_mask
-              g = 135.0 + 94.0 * w_mask
-              b = 144.0 + 90.0 * w_mask
-              a = 205.0 * (w_mask ** 1.25)
-              save_rgba("entity/tornado_outer_wisp.png", r, g, b, a)
-
-              # 3) Nuvem Supercelula Realista
               dx = (xx - 0.5) * 2.0
               dy = (yy - 0.5) * 2.0
               rad = np.sqrt(dx * dx + dy * dy)
-              ang = np.arctan2(dy, dx)
-              swirl = ang + 2.9 * (np.clip(1.0 - rad, 0.0, 1.0) ** 1.35)
-              su = 0.5 + 0.44 * rad * np.cos(swirl)
-              sv = 0.5 + 0.44 * rad * np.sin(swirl)
-              c_big = fbm(S, 4, 4, 6, 211, 0.56)
-              c_fine = fbm(S, 8, 8, 5, 257, 0.55)
-              c_warp_x = fbm(S, 3, 3, 4, 307)
-              c_warp_y = fbm(S, 3, 3, 4, 349)
-              sc1 = sample_periodic(c_big, su + 0.09 * (c_warp_x - 0.5), sv + 0.09 * (c_warp_y - 0.5))
-              sc2 = sample_periodic(c_fine, su * 1.5 - 0.06 * (c_warp_y - 0.5), sv * 1.5 + 0.06 * (c_warp_x - 0.5))
-              billow = 1.0 - np.abs(2.0 * sc1 - 1.0)
-              density = np.clip(0.55 * sc1 + 0.25 * billow + 0.20 * sc2, 0.0, 1.0)
-              edge_rad = rad + 0.14 * (sc1 - 0.5)
-              alpha_mask = (1.0 - smoothstep(0.42, 0.96, edge_rad)) * smoothstep(0.18, 0.62, density)
-              core_dark = 1.0 - 0.52 * (1.0 - smoothstep(0.0, 0.72, rad))
-              sun_grad = np.clip(0.5 - 0.28 * dx - 0.28 * dy, 0.0, 1.0)
-              lit = np.clip(density * core_dark + 0.22 * sun_grad * (rad ** 0.7), 0.0, 1.0)
-              r = 40.0 + 150.0 * lit
-              g = 48.0 + 154.0 * lit
-              b = 56.0 + 152.0 * lit
-              a = 248.0 * np.clip(alpha_mask * 1.35, 0.0, 1.0)
-              save_rgba("entity/supercell_cloud.png", r, g, b, a)
 
-              # 4) Nuvem de Poeira e Detritos
-              d_cloud = fbm(S, 5, 4, 6, 401, 0.57)
-              d_speck = periodic_noise(S, 96, 32, 439)
-              du = xx + 0.15 * (wx - 0.5)
-              dv = yy + 0.08 * (wy - 0.5)
-              dust = sample_periodic(d_cloud, du, dv)
-              specks = smoothstep(0.76, 0.95, sample_periodic(d_speck, xx + 1.0 * yy, yy))
-              vert_fade = smoothstep(0.0, 0.22, yy) * (1.0 - smoothstep(0.68, 1.0, yy))
-              r = (86.0 + 82.0 * dust) * (1.0 - 0.55 * specks)
-              g = (72.0 + 74.0 * dust) * (1.0 - 0.55 * specks)
-              b = (58.0 + 62.0 * dust) * (1.0 - 0.55 * specks)
-              a = 240.0 * vert_fade * smoothstep(0.15, 0.72, dust + 0.3 * specks)
-              save_rgba("entity/debris_cloud.png", r, g, b, a)
+              wx = fbm(S, 3, 3, 4, 17)
+              wy = fbm(S, 3, 3, 4, 41)
 
-              # 5) Raio Eletrico Plasma (256x256)
+              # 1) Nuvem Cumulonimbus Volumetrica 3D-Lit (efeito couve-flor real da vida real!)
+              w1 = worley_periodic(S, 5, 101)
+              w2 = worley_periodic(S, 10, 137)
+              w3 = worley_periodic(S, 20, 173)
+              fn = fbm(S, 6, 6, 5, 211)
+              billow = 0.52 * w1 + 0.28 * w2 + 0.12 * w3 + 0.18 * fn
+              warped = sample_periodic(billow, xx + 0.07 * (wx - 0.5), yy + 0.07 * (wy - 0.5))
+              # Mascara radial irregular de nuvem fofa
+              rad_distort = rad + 0.28 * (warped - 0.52)
+              cloud_mask = 1.0 - smoothstep(0.32, 0.94, rad_distort)
+              height_field = np.clip(cloud_mask * (0.45 + 0.85 * warped), 0.0, 1.0)
+              # Calcula normais 3D reais da superficie da nuvem para iluminacao solar natural!
+              gx = (np.roll(height_field, -3, axis=1) - np.roll(height_field, 3, axis=1)) * 4.5
+              gy = (np.roll(height_field, -3, axis=0) - np.roll(height_field, 3, axis=0)) * 4.5
+              # Luz vindo de cima-esquerda + iluminacao global suave + sombra na base
+              top_sun = np.clip(-gy * 0.85 - gx * 0.35 + (0.55 - dy * 0.45), 0.0, 1.0)
+              ao = smoothstep(0.05, 0.72, height_field)
+              silver_rim = np.clip((1.0 - ao) * top_sun * 1.4, 0.0, 0.55)
+              lit = np.clip(0.30 + 0.55 * top_sun * (0.45 + 0.55 * ao) + silver_rim, 0.0, 1.0)
+              # Gradiente neutro-realista (permite colorir na GPU para supercelula, cinzas ou vapor)
+              r = 142.0 + 113.0 * lit
+              g = 148.0 + 107.0 * lit
+              b = 158.0 + 97.0 * lit
+              a = 248.0 * smoothstep(0.04, 0.46, height_field)
+              save_rgba("entity/cumulus_puff.png", r, g, b, a)
+
+              # 2) Nuvem Turbulenta de Tempestade / Poeira / Fumaca Piroclastica (variante 2 rasgada)
+              sw1 = worley_periodic(S, 6, 311)
+              sw2 = worley_periodic(S, 14, 347)
+              s_fbm = fbm(S, 5, 5, 6, 389, 0.58)
+              turb = 0.40 * sw1 + 0.25 * sw2 + 0.35 * s_fbm
+              turb_w = sample_periodic(turb, xx + 0.12 * (wy - 0.5), yy + 0.12 * (wx - 0.5))
+              r_d2 = rad + 0.36 * (turb_w - 0.50)
+              m2 = (1.0 - smoothstep(0.24, 0.96, r_d2)) * smoothstep(0.14, 0.78, turb_w)
+              h2 = np.clip(m2 * (0.5 + 0.9 * turb_w), 0.0, 1.0)
+              gx2 = (np.roll(h2, -3, axis=1) - np.roll(h2, 3, axis=1)) * 5.0
+              gy2 = (np.roll(h2, -3, axis=0) - np.roll(h2, 3, axis=0)) * 5.0
+              lit2 = np.clip(0.32 + 0.58 * np.clip(-gy2 * 0.75 - gx2 * 0.30 + (0.5 - dy * 0.42), 0.0, 1.0), 0.0, 1.0)
+              r = 128.0 + 124.0 * lit2
+              g = 132.0 + 120.0 * lit2
+              b = 138.0 + 114.0 * lit2
+              a = 245.0 * smoothstep(0.03, 0.42, h2)
+              save_rgba("entity/storm_puff.png", r, g, b, a)
+
+              # 3) Funil do Tornado Realista (bandas helicoidais de condensacao com relevo 3D)
+              tf_w = worley_periodic(S, 8, 431)
+              tf_f = fbm(S, 6, 4, 6, 467, 0.57)
+              tf_str = fbm(S, 16, 3, 5, 503, 0.55)
+              u_s = xx + 1.0 * yy + 0.12 * (wx - 0.5)
+              v_s = yy + 0.08 * (wy - 0.5)
+              c_body = sample_periodic(0.55 * tf_f + 0.45 * tf_w, xx + 0.10 * (wx - 0.5), yy + 0.10 * (wy - 0.5))
+              c_str = sample_periodic(tf_str, u_s, v_s)
+              dens = np.clip(0.52 * c_body + 0.48 * c_str, 0.0, 1.0)
+              gx_t = (np.roll(dens, -2, axis=1) - np.roll(dens, 2, axis=1)) * 3.5
+              gy_t = (np.roll(dens, -2, axis=0) - np.roll(dens, 2, axis=0)) * 3.5
+              shade_t = np.clip(0.38 + 0.56 * dens - 0.35 * gy_t + 0.20 * gx_t, 0.0, 1.0)
+              r = 95.0 + 148.0 * shade_t
+              g = 102.0 + 144.0 * shade_t
+              b = 110.0 + 138.0 * shade_t
+              a = 155.0 + 98.0 * smoothstep(0.18, 0.78, dens)
+              save_rgba("entity/tornado_funnel.png", r, g, b, a)
+
+              # 4) Fios de Vapor Externos do Tornado (sub-vortices e condensacao translucida)
+              tw_src = fbm(S, 10, 2, 6, 541, 0.56)
+              tw_val = sample_periodic(tw_src, xx + 2.0 * yy + 0.15 * (wx - 0.5), yy + 0.08 * (wy - 0.5))
+              tw_m = smoothstep(0.38, 0.80, tw_val)
+              r = 165.0 + 85.0 * tw_m
+              g = 172.0 + 80.0 * tw_m
+              b = 180.0 + 72.0 * tw_m
+              a = 215.0 * (tw_m ** 1.35)
+              save_rgba("entity/tornado_wisp.png", r, g, b, a)
+
+              # 5) Asteroide / Meteoro Ultra-Detalhado (basalto poroso + micro-crateras + veios de magma)
+              m_rock = fbm(S, 8, 8, 6, 601, 0.60)
+              m_pits = worley_periodic(S, 18, 643)
+              m_cracks = fbm(S, 6, 6, 5, 683, 0.56)
+              pit_rim = smoothstep(0.25, 0.65, m_pits) * (1.0 - smoothstep(0.65, 0.92, m_pits))
+              rock_h = np.clip(0.55 * m_rock - 0.30 * (m_pits ** 2) + 0.25 * pit_rim, 0.0, 1.0)
+              gx_m = (np.roll(rock_h, -2, axis=1) - np.roll(rock_h, 2, axis=1)) * 5.0
+              gy_m = (np.roll(rock_h, -2, axis=0) - np.roll(rock_h, 2, axis=0)) * 5.0
+              rock_lit = np.clip(0.45 + 0.55 * rock_h - 0.35 * gy_m + 0.25 * gx_m, 0.08, 1.0)
+              # Veios finos de lava dentro das rachaduras
+              crack_line = 1.0 - smoothstep(0.0, 0.075, np.abs(2.0 * sample_periodic(m_cracks, xx + 0.06 * (wx - 0.5), yy + 0.06 * (wy - 0.5)) - 1.0))
+              r = 38.0 + 88.0 * rock_lit + 215.0 * crack_line
+              g = 34.0 + 78.0 * rock_lit + 110.0 * (crack_line ** 1.5)
+              b = 33.0 + 72.0 * rock_lit + 30.0 * (crack_line ** 2.4)
+              a = np.full((S, S), 255.0, dtype=np.float32)
+              save_rgba("entity/meteor_asteroid.png", r, g, b, a)
+
+              # 6) Plasma de Reentrada / Fogo Aditivo (borda 100% preta para brilho optico puro!)
+              pf = fbm(S, 6, 4, 6, 733, 0.56)
+              pw = worley_periodic(S, 10, 769)
+              p_val = sample_periodic(0.65 * pf + 0.35 * pw, xx + 0.14 * (wx - 0.5), yy + 0.14 * (wy - 0.5))
+              # Mascara radial suave + queda vertical para cones e bolas de fogo
+              p_rad = 1.0 - smoothstep(0.18, 0.96, rad + 0.22 * (p_val - 0.5))
+              p_heat = np.clip(p_rad * (0.45 + 0.95 * p_val), 0.0, 1.0)
+              r = 255.0 * smoothstep(0.06, 0.42, p_heat)
+              g = 248.0 * smoothstep(0.24, 0.72, p_heat)
+              b = 235.0 * smoothstep(0.58, 0.94, p_heat)
+              a = 255.0 * smoothstep(0.04, 0.48, p_heat)
+              save_rgba("entity/plasma_glow.png", r, g, b, a)
+
+              # 7) Halo de Brilho Optico HDR (Bow Shock, Airburst, Relampagos - 256x256)
+              SG = 256
+              gy_s, gx_s = np.mgrid[0:SG, 0:SG].astype(np.float32) / SG
+              gr = np.sqrt(((gx_s - 0.5) * 2.0) ** 2 + ((gy_s - 0.5) * 2.0) ** 2)
+              core_g = np.exp(-((gr / 0.22) ** 2))
+              halo_g = np.exp(-((gr / 0.56) ** 2)) * 0.55
+              edge_z = 1.0 - smoothstep(0.75, 0.98, gr)
+              g_int = np.clip((core_g + halo_g) * edge_z, 0.0, 1.0)
+              save_rgba("entity/soft_glow.png", 255.0 * g_int, 255.0 * g_int, 255.0 * g_int, 255.0 * g_int)
+
+              # 8) Agua Oceanica Realista de Tsunami + Espuma Rendada
+              o_base = fbm(S, 6, 5, 6, 821, 0.57)
+              o_rip = fbm(S, 18, 12, 5, 859, 0.58)
+              o_web = 1.0 - np.abs(2.0 * sample_periodic(fbm(S, 12, 10, 5, 887), xx + 0.08 * (wx - 0.5), yy + 0.08 * (wy - 0.5)) - 1.0)
+              ocean = sample_periodic(o_base, xx + 0.10 * (wx - 0.5), yy + 0.10 * (wy - 0.5))
+              rip = sample_periodic(o_rip, xx + 0.06 * (wy - 0.5), yy)
+              crest = smoothstep(0.58, 0.96, 1.0 - yy)
+              foam = np.clip(smoothstep(0.62, 0.92, o_web * 0.85 + crest * 0.65), 0.0, 1.0)
+              spec_w = smoothstep(0.72, 0.95, rip) * 0.35
+              r = (8.0 + 36.0 * ocean + 110.0 * spec_w) * (1.0 - foam) + 242.0 * foam
+              g = (58.0 + 82.0 * ocean + 48.0 * crest + 125.0 * spec_w) * (1.0 - foam) + 248.0 * foam
+              b = (86.0 + 96.0 * ocean + 32.0 * crest + 135.0 * spec_w) * (1.0 - foam) + 252.0 * foam
+              a = 224.0 + 31.0 * foam
+              save_rgba("entity/tsunami_ocean.png", r, g, b, a)
+
+              # 9) Cortina de Chuva Realista da Supercelula (256x512)
+              ry, rx = np.mgrid[0:512, 0:256].astype(np.float32)
+              rn_u = rx / 256.0
+              rn_v = ry / 512.0
+              rng_r = np.random.default_rng(919)
+              rain_col = rng_r.random((64, 128), dtype=np.float32)
+              # Interpola faixas verticais finas de chuva inclinada
+              c_idx = (np.floor(((rn_u + rn_v * 0.18) % 1.0) * 128).astype(np.int32)) % 128
+              r_idx = (np.floor(rn_v * 64).astype(np.int32)) % 64
+              streaks = smoothstep(0.42, 0.95, rain_col[r_idx, c_idx])
+              vf = smoothstep(0.0, 0.18, rn_v) * (1.0 - smoothstep(0.82, 1.0, rn_v))
+              hf = smoothstep(0.0, 0.18, rn_u) * (1.0 - smoothstep(0.82, 1.0, rn_u))
+              ra = 135.0 * (0.35 + 0.65 * streaks) * vf * hf
+              save_rgba("entity/rain_curtain.png",
+                        np.full_like(ra, 155.0), np.full_like(ra, 168.0), np.full_like(ra, 182.0), ra)
+
+              # 10) Onda de Choque de Condensacao (Wilson Ring)
+              sh_n = fbm(S, 7, 7, 5, 953)
+              ring_m = np.exp(-(((rad - 0.68) / 0.16) ** 2))
+              inner_m = (1.0 - smoothstep(0.0, 0.88, rad)) * 0.35
+              sh_v = np.clip((ring_m + inner_m) * (0.62 + 0.58 * sh_n), 0.0, 1.0)
+              edge_s = 1.0 - smoothstep(0.84, 0.98, rad)
+              save_rgba("entity/shockwave_ring.png",
+                        (230.0 + 25.0 * sh_n) * edge_s,
+                        (236.0 + 19.0 * sh_n) * edge_s,
+                        (245.0 + 10.0 * sh_n) * edge_s,
+                        235.0 * sh_v * edge_s)
+
+              # 11) Raio Eletrico Plasma Aditivo (256x256 - bordas pretas puras)
               SL = 256
               ly, lx = np.mgrid[0:SL, 0:SL].astype(np.float32) / SL
-              dist_center = np.abs(lx - 0.5) * 2.0
-              core = np.exp(-((dist_center / 0.14) ** 2))
-              halo = np.exp(-((dist_center / 0.52) ** 2))
-              end_fade = smoothstep(0.0, 0.06, ly) * (1.0 - smoothstep(0.94, 1.0, ly))
-              r = (195.0 * halo + 255.0 * core) * end_fade
-              g = (225.0 * halo + 255.0 * core) * end_fade
-              b = (255.0 * halo + 255.0 * core) * end_fade
-              a = np.clip((halo * 190.0 + core * 255.0) * end_fade, 0, 255)
-              save_rgba("entity/lightning_bolt.png", r, g, b, a)
+              dc = np.abs(lx - 0.5) * 2.0
+              core = np.exp(-((dc / 0.12) ** 2))
+              halo = np.exp(-((dc / 0.46) ** 2)) * 0.72
+              ef = smoothstep(0.0, 0.04, ly) * (1.0 - smoothstep(0.96, 1.0, ly))
+              save_rgba("entity/lightning_bolt.png",
+                        (175.0 * halo + 255.0 * core) * ef,
+                        (215.0 * halo + 255.0 * core) * ef,
+                        (255.0 * halo + 255.0 * core) * ef,
+                        np.clip((halo * 195.0 + core * 255.0) * ef, 0, 255))
 
-              # 6) Meteoro / Asteroide Realista
-              rock_n = fbm(S, 6, 6, 6, 521, 0.58)
-              crack_src = fbm(S, 5, 5, 5, 563, 0.55)
-              cracks = 1.0 - smoothstep(0.0, 0.11, np.abs(2.0 * sample_periodic(crack_src, xx + 0.08 * (wx - 0.5), yy + 0.08 * (wy - 0.5)) - 1.0))
-              cracks_hot = smoothstep(0.45, 0.98, cracks)
-              r = 26.0 + 38.0 * rock_n + 235.0 * cracks
-              g = 22.0 + 30.0 * rock_n + 145.0 * (cracks ** 1.4) + 110.0 * (cracks_hot ** 2)
-              b = 21.0 + 26.0 * rock_n + 210.0 * (cracks_hot ** 3.2)
-              a = np.full((S, S), 255.0, dtype=np.float32)
-              save_rgba("entity/meteor_rock.png", r, g, b, a)
-
-              # 7) Plasma de Reentrada / Fogo
-              fire_n = fbm(S, 5, 3, 6, 613, 0.56)
-              f_val = sample_periodic(fire_n, xx + 0.13 * (wx - 0.5), yy + 0.16 * (wy - 0.5))
-              heat = np.clip((1.0 - yy) * 0.65 + f_val * 0.72, 0.0, 1.0)
-              r = 255.0 * smoothstep(0.18, 0.52, heat)
-              g = 240.0 * smoothstep(0.36, 0.78, heat)
-              b = 225.0 * smoothstep(0.68, 0.96, heat)
-              a = 245.0 * smoothstep(0.20, 0.62, heat) * (1.0 - smoothstep(0.84, 1.0, yy))
-              save_rgba("entity/plasma_fire.png", r, g, b, a)
-
-              # 8) Tsunami / Agua Oceanica com Espuma
-              w_big = fbm(S, 6, 4, 6, 701, 0.56)
-              w_foam = fbm(S, 14, 10, 5, 743, 0.58)
-              ocean = sample_periodic(w_big, xx + 0.10 * (wx - 0.5), yy + 0.10 * (wy - 0.5))
-              foam_pat = 1.0 - np.abs(2.0 * sample_periodic(w_foam, xx + 0.07 * (wy - 0.5), yy) - 1.0)
-              crest_zone = smoothstep(0.55, 0.95, 1.0 - yy)
-              foam = np.clip(smoothstep(0.52, 0.86, foam_pat * 0.75 + crest_zone * 0.68), 0.0, 1.0)
-              r = (10.0 + 38.0 * ocean) * (1.0 - foam) + 236.0 * foam
-              g = (52.0 + 78.0 * ocean + 35.0 * crest_zone) * (1.0 - foam) + 245.0 * foam
-              b = (82.0 + 96.0 * ocean + 25.0 * crest_zone) * (1.0 - foam) + 250.0 * foam
-              a = 212.0 + 43.0 * foam
-              save_rgba("entity/tsunami_water.png", r, g, b, a)
-
-              # 9) Cinza Vulcanica com Brasas
-              ash_n = fbm(S, 4, 4, 6, 809, 0.58)
-              ash = sample_periodic(ash_n, xx + 0.14 * (wx - 0.5), yy + 0.14 * (wy - 0.5))
-              bill = 1.0 - np.abs(2.0 * ash - 1.0)
-              ember = smoothstep(0.76, 0.94, ash) * (1.0 - smoothstep(0.15, 0.75, yy))
-              r = 26.0 + 58.0 * bill + 225.0 * ember
-              g = 24.0 + 52.0 * bill + 98.0 * ember
-              b = 24.0 + 50.0 * bill + 20.0 * ember
-              a = 242.0 * smoothstep(0.14, 0.64, 0.6 * ash + 0.4 * bill)
-              save_rgba("entity/volcanic_ash.png", r, g, b, a)
-
-              # 10) Onda de Choque de Condensacao
-              sh_n = fbm(S, 6, 6, 5, 907)
-              sh_ring = np.exp(-(((rad - 0.68) / 0.18) ** 2))
-              sh_fill = (1.0 - smoothstep(0.0, 0.92, rad)) * 0.45
-              sh_val = np.clip((sh_ring + sh_fill) * (0.65 + 0.55 * sh_n), 0.0, 1.0)
-              r = 228.0 + 27.0 * sh_n
-              g = 232.0 + 23.0 * sh_n
-              b = 240.0 + 15.0 * sh_n
-              a = 225.0 * sh_val * (1.0 - smoothstep(0.84, 0.98, rad))
-              save_rgba("entity/shockwave_ring.png", r, g, b, a)
-
-              # 11) Item Controlador Climatico (256x256)
+              # 12) Item Controlador Climatico Ultra-Realista (256x256)
               SI = 256
               iy, ix = np.mgrid[0:SI, 0:SI].astype(np.float32) / SI
-              cx = ix - 0.5
-              cy = iy - 0.52
-              dist = np.sqrt(cx * cx + cy * cy)
-              ang_i = np.arctan2(cy, cx)
-              r_i = np.zeros((SI, SI), dtype=np.float32)
-              g_i = np.zeros((SI, SI), dtype=np.float32)
-              b_i = np.zeros((SI, SI), dtype=np.float32)
-              a_i = np.zeros((SI, SI), dtype=np.float32)
+              cx_i = ix - 0.5
+              cy_i = iy - 0.52
+              dist_i = np.sqrt(cx_i * cx_i + cy_i * cy_i)
+              ang_i = np.arctan2(cy_i, cx_i)
+              ri = np.zeros((SI, SI), dtype=np.float32)
+              gi = np.zeros((SI, SI), dtype=np.float32)
+              bi = np.zeros((SI, SI), dtype=np.float32)
+              ai = np.zeros((SI, SI), dtype=np.float32)
 
-              handle = (np.abs(cx) < 0.085) & (iy > 0.72) & (iy < 0.96)
-              grip = 0.78 + 0.22 * np.sin(iy * 140.0)
-              h_shade = (1.0 - (np.abs(cx) / 0.095) ** 2) * grip
-              r_i = np.where(handle, 42.0 + 48.0 * h_shade, r_i)
-              g_i = np.where(handle, 48.0 + 52.0 * h_shade, g_i)
-              b_i = np.where(handle, 58.0 + 62.0 * h_shade, b_i)
-              a_i = np.where(handle, 255.0, a_i)
+              handle = (np.abs(cx_i) < 0.085) & (iy > 0.72) & (iy < 0.96)
+              h_sh = (1.0 - (np.abs(cx_i) / 0.095) ** 2) * (0.78 + 0.22 * np.sin(iy * 140.0))
+              ri = np.where(handle, 42.0 + 48.0 * h_sh, ri)
+              gi = np.where(handle, 48.0 + 52.0 * h_sh, gi)
+              bi = np.where(handle, 58.0 + 62.0 * h_sh, bi)
+              ai = np.where(handle, 255.0, ai)
 
-              prong_l = (np.abs(cx + 0.16) < 0.026) & (iy > 0.07) & (iy < 0.28)
-              prong_r = (np.abs(cx - 0.16) < 0.026) & (iy > 0.07) & (iy < 0.28)
-              prongs = prong_l | prong_r
-              coil_rib = 0.7 + 0.3 * np.sin(iy * 220.0)
-              r_i = np.where(prongs, 165.0 * coil_rib, r_i)
-              g_i = np.where(prongs, 185.0 * coil_rib, g_i)
-              b_i = np.where(prongs, 210.0 * coil_rib, b_i)
-              a_i = np.where(prongs, 255.0, a_i)
+              prongs = ((np.abs(cx_i + 0.16) < 0.026) | (np.abs(cx_i - 0.16) < 0.026)) & (iy > 0.07) & (iy < 0.28)
+              coil = 0.7 + 0.3 * np.sin(iy * 220.0)
+              ri = np.where(prongs, 165.0 * coil, ri)
+              gi = np.where(prongs, 185.0 * coil, gi)
+              bi = np.where(prongs, 210.0 * coil, bi)
+              ai = np.where(prongs, 255.0, ai)
 
-              arc_y = 0.11 + 0.018 * np.sin(cx * 65.0) + 0.008 * np.cos(cx * 140.0)
-              arc_d = np.abs(iy - arc_y)
-              arc_mask = (np.abs(cx) < 0.165) & (arc_d < 0.04)
-              arc_glow = np.exp(-((arc_d / 0.012) ** 2))
-              r_i = np.where(arc_mask, np.maximum(r_i, 120.0 + 135.0 * arc_glow), r_i)
-              g_i = np.where(arc_mask, np.maximum(g_i, 210.0 + 45.0 * arc_glow), g_i)
-              b_i = np.where(arc_mask, np.maximum(b_i, 255.0 * arc_glow), b_i)
-              a_i = np.where(arc_mask, np.maximum(a_i, 250.0 * arc_glow), a_i)
+              arc_d = np.abs(iy - (0.11 + 0.018 * np.sin(cx_i * 65.0) + 0.008 * np.cos(cx_i * 140.0)))
+              arc_m = (np.abs(cx_i) < 0.165) & (arc_d < 0.04)
+              arc_g = np.exp(-((arc_d / 0.012) ** 2))
+              ri = np.where(arc_m, np.maximum(ri, 120.0 + 135.0 * arc_g), ri)
+              gi = np.where(arc_m, np.maximum(gi, 210.0 + 45.0 * arc_g), gi)
+              bi = np.where(arc_m, np.maximum(bi, 255.0 * arc_g), bi)
+              ai = np.where(arc_m, np.maximum(ai, 250.0 * arc_g), ai)
 
-              bezel = dist < 0.31
-              bezel_edge = smoothstep(0.31, 0.295, dist)
-              spec = np.clip(0.55 - 1.2 * cx - 1.4 * cy, 0.15, 1.0)
-              ring_hi = np.exp(-(((dist - 0.275) / 0.018) ** 2))
-              br = 46.0 + 125.0 * spec + 60.0 * ring_hi
-              bg = 54.0 + 132.0 * spec + 68.0 * ring_hi
-              bb = 68.0 + 144.0 * spec + 82.0 * ring_hi
-              r_i = np.where(bezel, br, r_i)
-              g_i = np.where(bezel, bg, g_i)
-              b_i = np.where(bezel, bb, b_i)
-              a_i = np.where(bezel, np.maximum(a_i, 255.0 * bezel_edge), a_i)
+              bezel = dist_i < 0.31
+              spec_b = np.clip(0.55 - 1.2 * cx_i - 1.4 * cy_i, 0.15, 1.0)
+              ring_h = np.exp(-(((dist_i - 0.275) / 0.018) ** 2))
+              ri = np.where(bezel, 46.0 + 125.0 * spec_b + 60.0 * ring_h, ri)
+              gi = np.where(bezel, 54.0 + 132.0 * spec_b + 68.0 * ring_h, gi)
+              bi = np.where(bezel, 68.0 + 144.0 * spec_b + 82.0 * ring_h, bi)
+              ai = np.where(bezel, np.maximum(ai, 255.0 * smoothstep(0.31, 0.295, dist_i)), ai)
 
-              screen = dist < 0.235
-              sr_norm = dist / 0.235
-              grid_rings = np.exp(-((np.abs(sr_norm - 0.35) / 0.016) ** 2)) + np.exp(-((np.abs(sr_norm - 0.70) / 0.016) ** 2))
-              crosshair = np.exp(-((np.abs(cx) / 0.004) ** 2)) + np.exp(-((np.abs(cy) / 0.004) ** 2))
-              spiral_ph = np.sin(ang_i * 2.0 + sr_norm * 9.5)
-              storm_cell = np.clip((1.0 - sr_norm * 0.95) * (0.62 + 0.48 * spiral_ph), 0.0, 1.0)
-              s_r = 8.0 + 245.0 * smoothstep(0.42, 0.74, storm_cell)
-              s_g = 26.0 + 210.0 * smoothstep(0.18, 0.56, storm_cell) * (1.0 - 0.68 * smoothstep(0.66, 0.90, storm_cell)) + 65.0 * grid_rings + 35.0 * crosshair
-              s_b = 42.0 + 175.0 * smoothstep(0.78, 0.96, storm_cell) + 95.0 * grid_rings + 45.0 * crosshair
-              glass = np.exp(-(((cx + 0.08) ** 2 + (cy + 0.09) ** 2) / 0.012)) * 0.55
-              r_i = np.where(screen, s_r + 220.0 * glass, r_i)
-              g_i = np.where(screen, s_g + 235.0 * glass, g_i)
-              b_i = np.where(screen, s_b + 255.0 * glass, b_i)
-              a_i = np.where(screen, 255.0, a_i)
+              scr = dist_i < 0.235
+              sr_n = dist_i / 0.235
+              grids = np.exp(-((np.abs(sr_n - 0.35) / 0.016) ** 2)) + np.exp(-((np.abs(sr_n - 0.70) / 0.016) ** 2))
+              storm = np.clip((1.0 - sr_n * 0.95) * (0.62 + 0.48 * np.sin(ang_i * 2.0 + sr_n * 9.5)), 0.0, 1.0)
+              glass = np.exp(-(((cx_i + 0.08) ** 2 + (cy_i + 0.09) ** 2) / 0.012)) * 0.55
+              ri = np.where(scr, 8.0 + 245.0 * smoothstep(0.42, 0.74, storm) + 220.0 * glass, ri)
+              gi = np.where(scr, 26.0 + 210.0 * smoothstep(0.18, 0.56, storm) * (1.0 - 0.68 * smoothstep(0.66, 0.90, storm)) + 65.0 * grids + 235.0 * glass, gi)
+              bi = np.where(scr, 42.0 + 175.0 * smoothstep(0.78, 0.96, storm) + 95.0 * grids + 255.0 * glass, bi)
+              ai = np.where(scr, 255.0, ai)
 
-              for lx_p, ly_p, col in [(-0.265, 0.52, (255, 65, 45)), (0.265, 0.52, (40, 235, 255)), (0.0, 0.79, (255, 190, 30))]:
-                  ld = np.sqrt((ix - (0.5 + lx_p)) ** 2 + (iy - ly_p) ** 2)
-                  lm = ld < 0.028
-                  lg = np.exp(-((ld / 0.015) ** 2))
-                  r_i = np.where(lm, r_i * (1.0 - lg) + col[0] * lg, r_i)
-                  g_i = np.where(lm, g_i * (1.0 - lg) + col[1] * lg, g_i)
-                  b_i = np.where(lm, b_i * (1.0 - lg) + col[2] * lg, b_i)
-
-              save_rgba("item/disaster_controller.png", r_i, g_i, b_i, a_i)
-              print("Texturas ultra-realistas geradas com sucesso!")
+              save_rgba("item/disaster_controller.png", ri, gi, bi, ai)
+              print("12 texturas fotorrealistas 3D-lit geradas!")
 
           # ==========================================================
           # 2. GERADOR DE SONS REALISTAS PROPRIOS (.OGG MONO)
@@ -355,7 +389,7 @@ jobs:
                   sig[-fade:] *= ramp[::-1]
               peak = float(np.max(np.abs(sig)))
               if peak > 1e-6:
-                  sig = sig / peak * 0.90
+                  sig = sig / peak * 0.92
               pcm = np.clip(sig * 32767.0, -32768, 32767).astype("<i2")
               wav_path = f"{out_dir}/{name}.wav"
               ogg_path = f"{out_dir}/{name}.ogg"
@@ -376,42 +410,42 @@ jobs:
 
               t = np.linspace(0.0, 4.0, sr * 4, endpoint=False, dtype=np.float32)
               n_raw = rng.standard_normal(len(t)).astype(np.float32)
-              roar = fft_filter(n_raw, sr, 25, 240) * (0.78 + 0.22 * np.sin(2.0 * math.pi * 0.55 * t))
-              wind = fft_filter(n_raw, sr, 320, 1150) * (0.32 + 0.18 * np.sin(2.0 * math.pi * 0.85 * t + 1.1))
-              save_ogg("tornado_roar", roar * 1.4 + wind * 0.55, sr)
+              roar = fft_filter(n_raw, sr, 24, 220) * (0.76 + 0.24 * np.sin(2.0 * math.pi * 0.52 * t))
+              wind = fft_filter(n_raw, sr, 300, 1250) * (0.38 + 0.22 * np.sin(2.0 * math.pi * 0.88 * t + 1.1))
+              save_ogg("tornado_roar", roar * 1.45 + wind * 0.55, sr)
 
-              t = np.linspace(0.0, 2.6, int(sr * 2.6), endpoint=False, dtype=np.float32)
+              t = np.linspace(0.0, 2.8, int(sr * 2.8), endpoint=False, dtype=np.float32)
               n_raw = rng.standard_normal(len(t)).astype(np.float32)
-              crack = fft_filter(n_raw, sr, 400, 5000) * np.exp(-t * 14.0)
-              rumble = fft_filter(n_raw, sr, 22, 190) * np.exp(-t * 1.25) * (0.7 + 0.3 * np.sin(11.0 * t))
-              save_ogg("thunder_crack", crack * 0.9 + rumble * 1.5, sr)
+              crack = fft_filter(n_raw, sr, 420, 5200) * np.exp(-t * 14.0)
+              rumble = fft_filter(n_raw, sr, 20, 185) * np.exp(-t * 1.15) * (0.7 + 0.3 * np.sin(10.5 * t))
+              save_ogg("thunder_crack", crack * 0.95 + rumble * 1.6, sr)
 
-              t = np.linspace(0.0, 3.0, sr * 3, endpoint=False, dtype=np.float32)
+              t = np.linspace(0.0, 3.4, int(sr * 3.4), endpoint=False, dtype=np.float32)
               n_raw = rng.standard_normal(len(t)).astype(np.float32)
-              sub = np.sin(2.0 * math.pi * (95.0 * np.exp(-t * 2.2) + 24.0) * t) * np.exp(-t * 1.8)
-              blast = fft_filter(n_raw, sr, 20, 650) * np.exp(-t * 1.15)
-              save_ogg("meteor_impact", sub * 0.85 + blast * 1.35, sr)
+              sub = np.sin(2.0 * math.pi * (110.0 * np.exp(-t * 2.0) + 22.0) * t) * np.exp(-t * 1.55)
+              blast = fft_filter(n_raw, sr, 18, 720) * np.exp(-t * 1.05)
+              save_ogg("meteor_impact", sub * 0.95 + blast * 1.45, sr)
 
               t = np.linspace(0.0, 3.5, int(sr * 3.5), endpoint=False, dtype=np.float32)
               n_raw = rng.standard_normal(len(t)).astype(np.float32)
-              deep = fft_filter(n_raw, sr, 35, 340) * (0.75 + 0.25 * np.sin(2.0 * math.pi * 0.4 * t))
-              surf = fft_filter(n_raw, sr, 500, 2600) * (0.45 + 0.25 * np.sin(2.0 * math.pi * 0.7 * t))
-              save_ogg("tsunami_roar", deep * 1.2 + surf * 0.45, sr)
+              deep = fft_filter(n_raw, sr, 32, 330) * (0.75 + 0.25 * np.sin(2.0 * math.pi * 0.4 * t))
+              surf = fft_filter(n_raw, sr, 500, 2800) * (0.48 + 0.25 * np.sin(2.0 * math.pi * 0.7 * t))
+              save_ogg("tsunami_roar", deep * 1.25 + surf * 0.48, sr)
 
               t = np.linspace(0.0, 3.0, sr * 3, endpoint=False, dtype=np.float32)
               n_raw = rng.standard_normal(len(t)).astype(np.float32)
-              quake = fft_filter(n_raw, sr, 18, 125) * (0.7 + 0.3 * np.sin(2.0 * math.pi * 3.2 * t))
-              rocks = fft_filter(n_raw, sr, 260, 1400) * (np.maximum(0.0, np.sin(2.0 * math.pi * 4.5 * t)) ** 3) * 0.25
-              save_ogg("earthquake_rumble", quake * 1.5 + rocks, sr)
+              quake = fft_filter(n_raw, sr, 16, 120) * (0.7 + 0.3 * np.sin(2.0 * math.pi * 3.4 * t))
+              rocks = fft_filter(n_raw, sr, 250, 1500) * (np.maximum(0.0, np.sin(2.0 * math.pi * 4.5 * t)) ** 3) * 0.28
+              save_ogg("earthquake_rumble", quake * 1.55 + rocks, sr)
 
               t = np.linspace(0.0, 0.24, int(sr * 0.24), endpoint=False, dtype=np.float32)
               beep = (np.sin(2.0 * math.pi * 880.0 * t) * np.exp(-t * 14.0) +
                       0.7 * np.sin(2.0 * math.pi * 1320.0 * t) * np.exp(-np.maximum(0.0, t - 0.06) * 18.0) * (t > 0.06))
               save_ogg("mode_switch", beep.astype(np.float32), sr)
-              print("Sons realistas .ogg gerados com sucesso!")
+              print("Sons realistas .ogg gerados!")
 
           # ==========================================================
-          # 3. ARQUIVOS GRADLE E RECURSOS DO MOD
+          # 3. CONFIGURACAO GRADLE & RECURSOS
           # ==========================================================
           write_text("settings.gradle", r'''
           pluginManagement {
@@ -439,7 +473,7 @@ jobs:
               id 'net.minecraftforge.gradle' version '[6.0,6.2)'
           }
 
-          version = '1.0.0'
+          version = '2.0.0'
           group = 'com.realdisasters'
 
           base {
@@ -466,7 +500,7 @@ jobs:
                   attributes([
                       "Specification-Title": "realdisasters",
                       "Specification-Vendor": "RealDisasters",
-                      "Specification-Version": "1",
+                      "Specification-Version": "2",
                       "Implementation-Title": project.name,
                       "Implementation-Version": project.version,
                       "Implementation-Vendor": "RealDisasters"
@@ -479,7 +513,7 @@ jobs:
           write_text("src/main/resources/pack.mcmeta", r'''
           {
             "pack": {
-              "description": "Desastres Naturais Reais - Texturas 100% Proprias",
+              "description": "Desastres Naturais Reais v2.0 - Cinema Photorealistic",
               "pack_format": 15
             }
           }
@@ -492,9 +526,9 @@ jobs:
 
           [[mods]]
           modId="realdisasters"
-          version="1.0.0"
+          version="2.0.0"
           displayName="Desastres Naturais Reais"
-          description="Mod otimizado e ultra-realista de desastres naturais com texturas 100% proprias em alta definicao."
+          description="Desastres naturais fotorrealistas com supercelula 3D volumetrica, meteoro high-poly de 4800 triangulos e texturas 100% proprias."
 
           [[dependencies.realdisasters]]
               modId="forge"
@@ -546,7 +580,7 @@ jobs:
           write_text(f"{ASSETS}/lang/en_us.json", lang_json)
 
           # ==========================================================
-          # 4. CODIGO JAVA DO MOD (FORGE 1.20.1)
+          # 4. CODIGO JAVA - CORE, REGISTROS E ITEM CONTROLADOR
           # ==========================================================
           write_text(f"{JAVA}/RealDisastersMod.java", r'''
           package com.realdisasters;
@@ -728,9 +762,9 @@ jobs:
               private static final String TAG_MODE = "DisasterMode";
               private static final String[] MODE_NAMES = {
                   "Tornado EF-5 Supercelula",
-                  "Meteoro Colossal",
+                  "Meteoro Colossal High-Poly",
                   "Tsunami Oceanico",
-                  "Erupcao Vulcanica",
+                  "Erupcao Vulcanica Pliniana",
                   "Terremoto Tectonico",
                   "Dissipar Todos os Desastres"
               };
@@ -788,13 +822,11 @@ jobs:
                   if (!level.isClientSide) {
                       if (mode == 5) {
                           List<Entity> active = level.getEntitiesOfClass(Entity.class,
-                              player.getBoundingBox().inflate(256.0D),
+                              player.getBoundingBox().inflate(320.0D),
                               e -> e instanceof TornadoEntity || e instanceof MeteorEntity
                                   || e instanceof TsunamiEntity || e instanceof VolcanoEntity
                                   || e instanceof EarthquakeEntity);
-                          for (Entity e : active) {
-                              e.discard();
-                          }
+                          for (Entity e : active) e.discard();
                           level.playSound(null, player.getX(), player.getY(), player.getZ(),
                               ModSounds.MODE_SWITCH.get(), SoundSource.PLAYERS, 1.0F, 1.35F);
                           player.displayClientMessage(
@@ -818,10 +850,11 @@ jobs:
                           case 1 -> {
                               MeteorEntity meteor = ModEntities.METEOR.get().create(level);
                               if (meteor != null) {
-                                  double offX = (level.random.nextDouble() - 0.5D) * 70.0D + 35.0D;
-                                  double offZ = (level.random.nextDouble() - 0.5D) * 70.0D - 25.0D;
-                                  double sy = Math.min(level.getMaxBuildHeight() + 60.0D, target.y + 115.0D);
-                                  meteor.setPos(target.x + offX, sy, target.z + offZ);
+                                  double ang = (player.getYRot() + 55.0D) * Mth.DEG_TO_RAD;
+                                  double sx = target.x + Math.cos(ang) * 95.0D;
+                                  double sz = target.z + Math.sin(ang) * 95.0D;
+                                  double sy = Math.min(level.getMaxBuildHeight() + 90.0D, target.y + 135.0D);
+                                  meteor.setPos(sx, sy, sz);
                                   meteor.initTrajectory(target.x, target.y, target.z);
                                   level.addFreshEntity(meteor);
                               }
@@ -863,7 +896,7 @@ jobs:
               }
 
               private Vec3 findTargetPos(Level level, Player player) {
-                  HitResult hit = player.pick(64.0D, 0.0F, false);
+                  HitResult hit = player.pick(72.0D, 0.0F, false);
                   double tx, tz, ty;
                   if (hit.getType() == HitResult.Type.BLOCK) {
                       Vec3 loc = hit.getLocation();
@@ -872,8 +905,7 @@ jobs:
                       ty = loc.y;
                   } else {
                       Vec3 look = player.getLookAngle();
-                      double hx = look.x;
-                      double hz = look.z;
+                      double hx = look.x, hz = look.z;
                       double len = Math.sqrt(hx * hx + hz * hz);
                       if (len < 0.01D) {
                           hx = -Mth.sin(player.getYRot() * Mth.DEG_TO_RAD);
@@ -882,8 +914,8 @@ jobs:
                           hx /= len;
                           hz /= len;
                       }
-                      tx = player.getX() + hx * 32.0D;
-                      tz = player.getZ() + hz * 32.0D;
+                      tx = player.getX() + hx * 38.0D;
+                      tz = player.getZ() + hz * 38.0D;
                       ty = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, Mth.floor(tx), Mth.floor(tz));
                   }
                   return new Vec3(tx, ty, tz);
@@ -894,13 +926,15 @@ jobs:
                   int m = getMode(stack);
                   tooltip.add(Component.literal("Modo Atual: ").withStyle(ChatFormatting.GRAY)
                       .append(Component.literal(MODE_NAMES[m]).withStyle(MODE_COLORS[m], ChatFormatting.BOLD)));
-                  tooltip.add(Component.literal("Clique Direito: Ativar desastre onde mirar").withStyle(ChatFormatting.DARK_GRAY));
+                  tooltip.add(Component.literal("Clique Direito: Invocar desastre onde mirar").withStyle(ChatFormatting.DARK_GRAY));
                   tooltip.add(Component.literal("Shift + Clique Direito: Trocar desastre").withStyle(ChatFormatting.DARK_GRAY));
-                  tooltip.add(Component.literal("Funciona no Criativo sem comandos!").withStyle(ChatFormatting.GREEN));
               }
           }
           ''')
 
+          # ==========================================================
+          # 5. ENTIDADES DOS DESASTRES (ACONTECIMENTOS REALISTAS!)
+          # ==========================================================
           write_text(f"{JAVA}/entity/TornadoEntity.java", r'''
           package com.realdisasters.entity;
 
@@ -936,6 +970,8 @@ jobs:
                   SynchedEntityData.defineId(TornadoEntity.class, EntityDataSerializers.INT);
               private static final EntityDataAccessor<Integer> DATA_SEED =
                   SynchedEntityData.defineId(TornadoEntity.class, EntityDataSerializers.INT);
+              private static final EntityDataAccessor<Float> DATA_BOLT_ANGLE =
+                  SynchedEntityData.defineId(TornadoEntity.class, EntityDataSerializers.FLOAT);
 
               private float wanderAngle;
 
@@ -951,21 +987,23 @@ jobs:
               @Override
               protected void defineSynchedData() {
                   this.entityData.define(DATA_AGE, 0);
-                  this.entityData.define(DATA_MAX_AGE, 2400);
+                  this.entityData.define(DATA_MAX_AGE, 2800);
                   this.entityData.define(DATA_FLASH, 0);
                   this.entityData.define(DATA_SEED, 1234);
+                  this.entityData.define(DATA_BOLT_ANGLE, 0.0F);
               }
 
               public int getAge() { return this.entityData.get(DATA_AGE); }
               public int getMaxAge() { return this.entityData.get(DATA_MAX_AGE); }
               public int getFlash() { return this.entityData.get(DATA_FLASH); }
               public int getSeed() { return this.entityData.get(DATA_SEED); }
+              public float getBoltAngle() { return this.entityData.get(DATA_BOLT_ANGLE); }
 
               public float getIntensity(float partialTick) {
                   float age = getAge() + partialTick;
                   float max = Math.max(1.0F, getMaxAge());
-                  if (age < 90.0F) return Mth.clamp(age / 90.0F, 0.05F, 1.0F);
-                  if (age > max - 160.0F) return Mth.clamp((max - age) / 160.0F, 0.0F, 1.0F);
+                  if (age < 100.0F) return Mth.clamp(age / 100.0F, 0.06F, 1.0F);
+                  if (age > max - 180.0F) return Mth.clamp((max - age) / 180.0F, 0.0F, 1.0F);
                   return 1.0F;
               }
 
@@ -981,1823 +1019,13 @@ jobs:
                       return;
                   }
 
+                  // Relampagos reais na supercelula com trovao e queda de raio no terreno
                   int flash = getFlash();
                   if (flash > 0) {
                       this.entityData.set(DATA_FLASH, flash - 1);
-                  } else if (age > 40 && this.random.nextInt(95) == 0) {
-                      this.entityData.set(DATA_FLASH, 8);
-                      level().playSound(null, getX(), getY() + 36.0D, getZ(),
-                          ModSounds.THUNDER_CRACK.get(), SoundSource.WEATHER, 7.0F, 0.85F + random.nextFloat() * 0.3F);
-                  }
-
-                  if (age % 62 == 1) {
-                      level().playSound(null, getX(), getY() + 8.0D, getZ(),
-                          ModSounds.TORNADO_ROAR.get(), SoundSource.WEATHER, 6.5F, 0.92F + random.nextFloat() * 0.16F);
-                  }
-
-                  float intensity = getIntensity(0.0F);
-                  this.wanderAngle += Mth.sin(age * 0.014F + getSeed()) * 0.018F;
-                  double speed = 0.14D * intensity;
-                  double nx = getX() + Math.cos(this.wanderAngle) * speed;
-                  double nz = getZ() + Math.sin(this.wanderAngle) * speed;
-                  int gy = level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, Mth.floor(nx), Mth.floor(nz));
-                  double ny = Mth.lerp(0.22D, getY(), (double) gy);
-                  setPos(nx, ny, nz);
-
-                  if (age % 2 == 0 && intensity > 0.25F) {
-                      applyVortexPhysics(intensity);
-                  }
-
-                  if (age % 4 == 0 && intensity > 0.45F) {
-                      liftSurfaceBlocks(intensity);
-                  }
-              }
-
-              private void applyVortexPhysics(float intensity) {
-                  double radius = 32.0D * intensity;
-                  AABB box = new AABB(getX() - radius, getY() - 4.0D, getZ() - radius,
-                                      getX() + radius, getY() + 54.0D, getZ() + radius);
-                  List<Entity> entities = level().getEntities(this, box,
-                      e -> !(e instanceof TornadoEntity) && e.isAlive());
-
-                  for (Entity e : entities) {
-                      if (e instanceof Player p && p.getAbilities().flying) continue;
-                      if (e instanceof FallingBlockEntity fb && fb.time > 65) {
-                          fb.discard();
-                          continue;
-                      }
-                      double dx = e.getX() - getX();
-                      double dz = e.getZ() - getZ();
-                      double dist = Math.sqrt(dx * dx + dz * dz);
-                      if (dist > radius || dist < 0.1D) continue;
-
-                      double factor = (1.0D - dist / radius) * intensity;
-                      double nx = dx / dist;
-                      double nz = dz / dist;
-                      double swirl = 0.42D * factor;
-                      double pull = (dist > 3.5D ? 0.26D : -0.10D) * factor;
-                      double lift = (dist < 11.0D ? 0.26D : 0.08D) * factor;
-
-                      double vx = (-nz * swirl) - (nx * pull);
-                      double vz = (nx * swirl) - (nz * pull);
-                      Vec3 cur = e.getDeltaMovement();
-                      double newY = Math.min(1.15D, cur.y * 0.72D + lift);
-                      e.setDeltaMovement(cur.x * 0.65D + vx, newY, cur.z * 0.65D + vz);
-                      e.hurtMarked = true;
-                      e.fallDistance = 0.0F;
-                  }
-              }
-
-              private void liftSurfaceBlocks(float intensity) {
-                  List<FallingBlockEntity> existing = level().getEntitiesOfClass(
-                      FallingBlockEntity.class, getBoundingBox().inflate(46.0D));
-                  boolean allowFalling = existing.size() < 15;
-                  int spawned = 0;
-
-                  for (int i = 0; i < 3; i++) {
-                      double ang = random.nextDouble() * Mth.TWO_PI;
-                      double r = random.nextDouble() * 8.0D * intensity;
-                      int bx = Mth.floor(getX() + Math.cos(ang) * r);
-                      int bz = Mth.floor(getZ() + Math.sin(ang) * r);
-                      int topY = level().getHeight(Heightmap.Types.MOTION_BLOCKING, bx, bz) - 1;
-                      BlockPos pos = new BlockPos(bx, topY, bz);
-                      BlockState state = level().getBlockState(pos);
-                      if (!canBreak(pos, state)) continue;
-
-                      if (allowFalling && spawned == 0 && random.nextInt(2) == 0) {
-                          FallingBlockEntity fb = FallingBlockEntity.fall(level(), pos, state);
-                          fb.dropItem = false;
-                          fb.setDeltaMovement(
-                              (random.nextDouble() - 0.5D) * 0.6D,
-                              0.65D + random.nextDouble() * 0.45D,
-                              (random.nextDouble() - 0.5D) * 0.6D
-                          );
-                          spawned++;
-                      } else {
-                          level().setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
-                      }
-                  }
-              }
-
-              private boolean canBreak(BlockPos pos, BlockState state) {
-                  if (state.isAir() || !state.getFluidState().isEmpty() || state.hasBlockEntity()) return false;
-                  float hard = state.getDestroySpeed(level(), pos);
-                  return hard >= 0.0F && hard < 40.0F;
-              }
-
-              @Override
-              public boolean isPickable() { return false; }
-
-              @Override
-              public boolean isPushable() { return false; }
-
-              @Override
-              public boolean isAttackable() { return false; }
-
-              @Override
-              public boolean shouldRenderAtSqrDistance(double distSqr) { return distSqr < 280.0D * 280.0D; }
-
-              @Override
-              public AABB getBoundingBoxForCulling() { return getBoundingBox().inflate(95.0D, 95.0D, 95.0D); }
-
-              @Override
-              protected void readAdditionalSaveData(CompoundTag tag) {
-                  this.entityData.set(DATA_AGE, tag.getInt("Age"));
-                  if (tag.contains("MaxAge")) this.entityData.set(DATA_MAX_AGE, tag.getInt("MaxAge"));
-                  if (tag.contains("Seed")) this.entityData.set(DATA_SEED, tag.getInt("Seed"));
-              }
-
-              @Override
-              protected void addAdditionalSaveData(CompoundTag tag) {
-                  tag.putInt("Age", getAge());
-                  tag.putInt("MaxAge", getMaxAge());
-                  tag.putInt("Seed", getSeed());
-              }
-
-              @Override
-              public Packet<ClientGamePacketListener> getAddEntityPacket() {
-                  return NetworkHooks.getEntitySpawningPacket(this);
-              }
-          }
-          ''')
-
-          write_text(f"{JAVA}/entity/MeteorEntity.java", r'''
-          package com.realdisasters.entity;
-
-          import com.realdisasters.registry.ModSounds;
-          import java.util.List;
-          import net.minecraft.core.BlockPos;
-          import net.minecraft.nbt.CompoundTag;
-          import net.minecraft.network.protocol.Packet;
-          import net.minecraft.network.protocol.game.ClientGamePacketListener;
-          import net.minecraft.network.syncher.EntityDataAccessor;
-          import net.minecraft.network.syncher.EntityDataSerializers;
-          import net.minecraft.network.syncher.SynchedEntityData;
-          import net.minecraft.sounds.SoundSource;
-          import net.minecraft.world.entity.Entity;
-          import net.minecraft.world.entity.EntityType;
-          import net.minecraft.world.entity.LivingEntity;
-          import net.minecraft.world.entity.player.Player;
-          import net.minecraft.world.level.Level;
-          import net.minecraft.world.level.block.Blocks;
-          import net.minecraft.world.level.block.state.BlockState;
-          import net.minecraft.world.phys.AABB;
-          import net.minecraftforge.network.NetworkHooks;
-
-          public class MeteorEntity extends Entity {
-              private static final EntityDataAccessor<Integer> DATA_IMPACT =
-                  SynchedEntityData.defineId(MeteorEntity.class, EntityDataSerializers.INT);
-              private static final EntityDataAccessor<Float> DATA_DX =
-                  SynchedEntityData.defineId(MeteorEntity.class, EntityDataSerializers.FLOAT);
-              private static final EntityDataAccessor<Float> DATA_DY =
-                  SynchedEntityData.defineId(MeteorEntity.class, EntityDataSerializers.FLOAT);
-              private static final EntityDataAccessor<Float> DATA_DZ =
-                  SynchedEntityData.defineId(MeteorEntity.class, EntityDataSerializers.FLOAT);
-
-              private int flightTicks = 0;
-
-              public MeteorEntity(EntityType<?> type, Level level) {
-                  super(type, level);
-                  this.noCulling = true;
-              }
-
-              @Override
-              protected void defineSynchedData() {
-                  this.entityData.define(DATA_IMPACT, -1);
-                  this.entityData.define(DATA_DX, 0.0F);
-                  this.entityData.define(DATA_DY, -1.0F);
-                  this.entityData.define(DATA_DZ, 0.0F);
-              }
-
-              public void initTrajectory(double tx, double ty, double tz) {
-                  double dx = tx - getX();
-                  double dy = ty - getY();
-                  double dz = tz - getZ();
-                  double len = Math.max(0.01D, Math.sqrt(dx * dx + dy * dy + dz * dz));
-                  this.entityData.set(DATA_DX, (float) (dx / len));
-                  this.entityData.set(DATA_DY, (float) (dy / len));
-                  this.entityData.set(DATA_DZ, (float) (dz / len));
-              }
-
-              public int getImpactTick() { return this.entityData.get(DATA_IMPACT); }
-              public float getDirX() { return this.entityData.get(DATA_DX); }
-              public float getDirY() { return this.entityData.get(DATA_DY); }
-              public float getDirZ() { return this.entityData.get(DATA_DZ); }
-
-              @Override
-              public void tick() {
-                  super.tick();
-                  if (level().isClientSide) return;
-
-                  int imp = getImpactTick();
-                  if (imp < 0) {
-                      flightTicks++;
-                      double speed = 1.95D;
-                      double nx = getX() + getDirX() * speed;
-                      double ny = getY() + getDirY() * speed;
-                      double nz = getZ() + getDirZ() * speed;
-                      setPos(nx, ny, nz);
-
-                      BlockPos pos = blockPosition();
-                      BlockState state = level().getBlockState(pos);
-                      if ((!state.isAir() && state.getFluidState().isEmpty()) || ny <= level().getMinBuildHeight() + 6 || flightTicks > 200) {
-                          triggerImpact();
-                      }
-                  } else {
-                      int nextImp = imp + 1;
-                      this.entityData.set(DATA_IMPACT, nextImp);
-                      if (nextImp <= 12) {
-                          carveCraterSlice(nextImp - 1);
-                      }
-                      if (nextImp >= 64) {
-                          this.discard();
-                      }
-                  }
-              }
-
-              private void triggerImpact() {
-                  this.entityData.set(DATA_IMPACT, 0);
-                  level().playSound(null, getX(), getY(), getZ(),
-                      ModSounds.METEOR_IMPACT.get(), SoundSource.WEATHER, 10.0F, 0.9F);
-
-                  List<Entity> nearby = level().getEntities(this, getBoundingBox().inflate(32.0D),
-                      e -> !(e instanceof MeteorEntity) && e.isAlive());
-                  for (Entity e : nearby) {
-                      if (e instanceof Player p && p.isCreative()) continue;
-                      double dx = e.getX() - getX();
-                      double dy = e.getY() - getY() + 2.0D;
-                      double dz = e.getZ() - getZ();
-                      double dist = Math.max(1.0D, Math.sqrt(dx * dx + dy * dy + dz * dz));
-                      if (dist > 32.0D) continue;
-                      double power = (1.0D - dist / 32.0D);
-                      e.setDeltaMovement(e.getDeltaMovement().add(dx / dist * 1.8D * power, 0.9D * power, dz / dist * 1.8D * power));
-                      e.hurtMarked = true;
-                      if (e instanceof LivingEntity le && dist < 18.0D) {
-                          le.hurt(level().damageSources().onFire(), (float) (14.0D * power));
-                          le.setSecondsOnFire(5);
-                      }
-                  }
-              }
-
-              private void carveCraterSlice(int slice) {
-                  int r = 12;
-                  int yStart = r - slice * 2;
-                  int yEnd = yStart - 1;
-                  BlockPos center = blockPosition();
-                  BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
-
-                  for (int dy = yStart; dy >= yEnd; dy--) {
-                      if (dy < -r) continue;
-                      for (int dx = -r; dx <= r; dx++) {
-                          for (int dz = -r; dz <= r; dz++) {
-                              double d2 = dx * dx + dy * dy * 1.35D + dz * dz;
-                              if (d2 > r * r) continue;
-                              mpos.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
-                              BlockState st = level().getBlockState(mpos);
-                              if (st.isAir() || st.hasBlockEntity()) continue;
-                              float hard = st.getDestroySpeed(level(), mpos);
-                              if (hard < 0.0F || hard >= 50.0F) continue;
-
-                              if (d2 > (r - 1.35D) * (r - 1.35D) && dy < 0 && random.nextInt(5) == 0) {
-                                  level().setBlock(mpos, Blocks.MAGMA_BLOCK.defaultBlockState(), 2);
-                              } else {
-                                  level().setBlock(mpos, Blocks.AIR.defaultBlockState(), 2);
-                                  if (d2 > (r - 2.2D) * (r - 2.2D) && dy <= 0 && random.nextInt(14) == 0) {
-                                      BlockPos below = mpos.below();
-                                      if (!level().getBlockState(below).isAir()) {
-                                          level().setBlock(mpos, Blocks.FIRE.defaultBlockState(), 2);
-                                      }
-                                  }
-                              }
-                          }
-                      }
-                  }
-              }
-
-              @Override
-              public boolean isPickable() { return false; }
-
-              @Override
-              public boolean isPushable() { return false; }
-
-              @Override
-              public boolean isAttackable() { return false; }
-
-              @Override
-              public boolean shouldRenderAtSqrDistance(double distSqr) { return distSqr < 300.0D * 300.0D; }
-
-              @Override
-              public AABB getBoundingBoxForCulling() { return getBoundingBox().inflate(70.0D, 70.0D, 70.0D); }
-
-              @Override
-              protected void readAdditionalSaveData(CompoundTag tag) {
-                  this.entityData.set(DATA_IMPACT, tag.getInt("Impact"));
-                  this.entityData.set(DATA_DX, tag.getFloat("DX"));
-                  this.entityData.set(DATA_DY, tag.getFloat("DY"));
-                  this.entityData.set(DATA_DZ, tag.getFloat("DZ"));
-              }
-
-              @Override
-              protected void addAdditionalSaveData(CompoundTag tag) {
-                  tag.putInt("Impact", getImpactTick());
-                  tag.putFloat("DX", getDirX());
-                  tag.putFloat("DY", getDirY());
-                  tag.putFloat("DZ", getDirZ());
-              }
-
-              @Override
-              public Packet<ClientGamePacketListener> getAddEntityPacket() {
-                  return NetworkHooks.getEntitySpawningPacket(this);
-              }
-          }
-          ''')
-
-          write_text(f"{JAVA}/entity/TsunamiEntity.java", r'''
-          package com.realdisasters.entity;
-
-          import com.realdisasters.registry.ModSounds;
-          import java.util.List;
-          import net.minecraft.core.BlockPos;
-          import net.minecraft.nbt.CompoundTag;
-          import net.minecraft.network.protocol.Packet;
-          import net.minecraft.network.protocol.game.ClientGamePacketListener;
-          import net.minecraft.network.syncher.EntityDataAccessor;
-          import net.minecraft.network.syncher.EntityDataSerializers;
-          import net.minecraft.network.syncher.SynchedEntityData;
-          import net.minecraft.sounds.SoundSource;
-          import net.minecraft.util.Mth;
-          import net.minecraft.world.entity.Entity;
-          import net.minecraft.world.entity.EntityType;
-          import net.minecraft.world.entity.LivingEntity;
-          import net.minecraft.world.entity.player.Player;
-          import net.minecraft.world.level.Level;
-          import net.minecraft.world.level.block.Blocks;
-          import net.minecraft.world.level.block.state.BlockState;
-          import net.minecraft.world.level.levelgen.Heightmap;
-          import net.minecraft.world.phys.AABB;
-          import net.minecraftforge.network.NetworkHooks;
-
-          public class TsunamiEntity extends Entity {
-              private static final EntityDataAccessor<Integer> DATA_AGE =
-                  SynchedEntityData.defineId(TsunamiEntity.class, EntityDataSerializers.INT);
-              private static final EntityDataAccessor<Float> DATA_YAW =
-                  SynchedEntityData.defineId(TsunamiEntity.class, EntityDataSerializers.FLOAT);
-
-              public static final int MAX_AGE = 360;
-
-              public TsunamiEntity(EntityType<?> type, Level level) {
-                  super(type, level);
-                  this.noCulling = true;
-              }
-
-              @Override
-              protected void defineSynchedData() {
-                  this.entityData.define(DATA_AGE, 0);
-                  this.entityData.define(DATA_YAW, 0.0F);
-              }
-
-              public int getAge() { return this.entityData.get(DATA_AGE); }
-              public float getWaveYaw() { return this.entityData.get(DATA_YAW); }
-              public void setWaveYaw(float yaw) { this.entityData.set(DATA_YAW, yaw); }
-
-              public float getScale(float partialTick) {
-                  float a = getAge() + partialTick;
-                  if (a < 30.0F) return Mth.clamp(a / 30.0F, 0.1F, 1.0F);
-                  if (a > MAX_AGE - 50.0F) return Mth.clamp((MAX_AGE - a) / 50.0F, 0.0F, 1.0F);
-                  return 1.0F;
-              }
-
-              @Override
-              public void tick() {
-                  super.tick();
-                  if (level().isClientSide) return;
-
-                  int age = getAge() + 1;
-                  this.entityData.set(DATA_AGE, age);
-                  if (age >= MAX_AGE) {
-                      this.discard();
-                      return;
-                  }
-
-                  if (age % 54 == 1) {
-                      level().playSound(null, getX(), getY() + 6.0D, getZ(),
-                          ModSounds.TSUNAMI_ROAR.get(), SoundSource.WEATHER, 7.0F, 0.95F);
-                  }
-
-                  float rad = getWaveYaw() * Mth.DEG_TO_RAD;
-                  double fx = -Mth.sin(rad);
-                  double fz = Mth.cos(rad);
-                  double rx = Mth.cos(rad);
-                  double rz = Mth.sin(rad);
-
-                  double speed = 0.44D;
-                  double nx = getX() + fx * speed;
-                  double nz = getZ() + fz * speed;
-                  int gy = level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, Mth.floor(nx), Mth.floor(nz));
-                  double ny = Mth.lerp(0.20D, getY(), (double) gy);
-                  setPos(nx, ny, nz);
-
-                  if (age % 2 == 0) {
-                      AABB box = new AABB(getX() - 22.0D, getY() - 2.0D, getZ() - 22.0D,
-                                          getX() + 22.0D, getY() + 17.0D, getZ() + 22.0D);
-                      List<Entity> list = level().getEntities(this, box,
-                          e -> !(e instanceof TsunamiEntity) && e.isAlive());
-                      for (Entity e : list) {
-                          if (e instanceof Player p && p.getAbilities().flying) continue;
-                          double relX = e.getX() - getX();
-                          double relZ = e.getZ() - getZ();
-                          double forward = relX * fx + relZ * fz;
-                          double side = Math.abs(relX * rx + relZ * rz);
-                          if (Math.abs(forward) < 6.5D && side < 18.0D) {
-                              e.setDeltaMovement(fx * 0.95D, 0.42D, fz * 0.95D);
-                              e.hurtMarked = true;
-                              if (e instanceof LivingEntity le && !(e instanceof Player p && p.isCreative()) && age % 10 == 0) {
-                                  le.hurt(level().damageSources().drown(), 2.0F);
-                              }
-                          }
-                      }
-                  }
-
-                  if (age % 4 == 0) {
-                      int waterPlaced = 0;
-                      for (int s = -16; s <= 16; s += 3) {
-                          int bx = Mth.floor(getX() + rx * s);
-                          int bz = Mth.floor(getZ() + rz * s);
-                          int top = level().getHeight(Heightmap.Types.MOTION_BLOCKING, bx, bz);
-                          for (int y = top - 1; y <= top + 4; y++) {
-                              BlockPos p = new BlockPos(bx, y, bz);
-                              BlockState st = level().getBlockState(p);
-                              if (!st.isAir() && st.getFluidState().isEmpty() && !st.hasBlockEntity()) {
-                                  float h = st.getDestroySpeed(level(), p);
-                                  if (h >= 0.0F && h <= 0.85F) {
-                                      level().setBlock(p, Blocks.AIR.defaultBlockState(), 2);
-                                  }
-                              }
-                          }
-                          if (waterPlaced < 4 && random.nextInt(3) == 0) {
-                              BlockPos wp = new BlockPos(bx, top, bz);
-                              BlockState cur = level().getBlockState(wp);
-                              BlockState below = level().getBlockState(wp.below());
-                              if (cur.isAir() && !below.isAir() && below.getFluidState().isEmpty()) {
-                                  level().setBlock(wp, Blocks.WATER.defaultBlockState(), 2);
-                                  waterPlaced++;
-                              }
-                          }
-                      }
-                  }
-              }
-
-              @Override
-              public boolean isPickable() { return false; }
-
-              @Override
-              public boolean isPushable() { return false; }
-
-              @Override
-              public boolean isAttackable() { return false; }
-
-              @Override
-              public boolean shouldRenderAtSqrDistance(double distSqr) { return distSqr < 280.0D * 280.0D; }
-
-              @Override
-              public AABB getBoundingBoxForCulling() { return getBoundingBox().inflate(40.0D, 30.0D, 40.0D); }
-
-              @Override
-              protected void readAdditionalSaveData(CompoundTag tag) {
-                  this.entityData.set(DATA_AGE, tag.getInt("Age"));
-                  this.entityData.set(DATA_YAW, tag.getFloat("WaveYaw"));
-              }
-
-              @Override
-              protected void addAdditionalSaveData(CompoundTag tag) {
-                  tag.putInt("Age", getAge());
-                  tag.putFloat("WaveYaw", getWaveYaw());
-              }
-
-              @Override
-              public Packet<ClientGamePacketListener> getAddEntityPacket() {
-                  return NetworkHooks.getEntitySpawningPacket(this);
-              }
-          }
-          ''')
-
-          write_text(f"{JAVA}/entity/VolcanoEntity.java", r'''
-          package com.realdisasters.entity;
-
-          import com.realdisasters.registry.ModSounds;
-          import java.util.List;
-          import net.minecraft.core.BlockPos;
-          import net.minecraft.nbt.CompoundTag;
-          import net.minecraft.network.protocol.Packet;
-          import net.minecraft.network.protocol.game.ClientGamePacketListener;
-          import net.minecraft.network.syncher.EntityDataAccessor;
-          import net.minecraft.network.syncher.EntityDataSerializers;
-          import net.minecraft.network.syncher.SynchedEntityData;
-          import net.minecraft.sounds.SoundSource;
-          import net.minecraft.util.Mth;
-          import net.minecraft.world.entity.Entity;
-          import net.minecraft.world.entity.EntityType;
-          import net.minecraft.world.entity.LivingEntity;
-          import net.minecraft.world.entity.item.FallingBlockEntity;
-          import net.minecraft.world.entity.player.Player;
-          import net.minecraft.world.level.Level;
-          import net.minecraft.world.level.block.Blocks;
-          import net.minecraft.world.level.block.state.BlockState;
-          import net.minecraft.world.phys.AABB;
-          import net.minecraftforge.network.NetworkHooks;
-
-          public class VolcanoEntity extends Entity {
-              private static final EntityDataAccessor<Integer> DATA_AGE =
-                  SynchedEntityData.defineId(VolcanoEntity.class, EntityDataSerializers.INT);
-              private static final EntityDataAccessor<Integer> DATA_PULSE =
-                  SynchedEntityData.defineId(VolcanoEntity.class, EntityDataSerializers.INT);
-
-              public static final int MAX_AGE = 900;
-
-              public VolcanoEntity(EntityType<?> type, Level level) {
-                  super(type, level);
-                  this.noCulling = true;
-              }
-
-              @Override
-              protected void defineSynchedData() {
-                  this.entityData.define(DATA_AGE, 0);
-                  this.entityData.define(DATA_PULSE, 0);
-              }
-
-              public int getAge() { return this.entityData.get(DATA_AGE); }
-              public int getPulse() { return this.entityData.get(DATA_PULSE); }
-
-              public float getIntensity(float partialTick) {
-                  float a = getAge() + partialTick;
-                  if (a < 50.0F) return Mth.clamp(a / 50.0F, 0.1F, 1.0F);
-                  if (a > MAX_AGE - 100.0F) return Mth.clamp((MAX_AGE - a) / 100.0F, 0.0F, 1.0F);
-                  return 1.0F;
-              }
-
-              @Override
-              public void tick() {
-                  super.tick();
-                  if (level().isClientSide) return;
-
-                  int age = getAge() + 1;
-                  this.entityData.set(DATA_AGE, age);
-                  if (age >= MAX_AGE) {
-                      this.discard();
-                      return;
-                  }
-
-                  int pulse = getPulse();
-                  if (pulse > 0) {
-                      this.entityData.set(DATA_PULSE, pulse - 1);
-                  } else if (age % 65 == 10) {
-                      this.entityData.set(DATA_PULSE, 9);
-                      level().playSound(null, getX(), getY() + 18.0D, getZ(),
-                          ModSounds.THUNDER_CRACK.get(), SoundSource.WEATHER, 7.0F, 0.72F);
-                  }
-
-                  if (age % 52 == 1) {
-                      level().playSound(null, getX(), getY() + 4.0D, getZ(),
-                          ModSounds.EARTHQUAKE_RUMBLE.get(), SoundSource.WEATHER, 6.5F, 0.85F);
-                  }
-
-                  if (age <= 36 && age % 3 == 0) {
-                      buildCalderaChunk();
-                  }
-
-                  if (age > 25 && age < MAX_AGE - 80 && age % 14 == 0) {
-                      List<FallingBlockEntity> existing = level().getEntitiesOfClass(
-                          FallingBlockEntity.class, getBoundingBox().inflate(40.0D));
-                      if (existing.size() < 10) {
-                          BlockPos spawnPos = blockPosition().above(4);
-                          FallingBlockEntity bomb = FallingBlockEntity.fall(level(), spawnPos, Blocks.MAGMA_BLOCK.defaultBlockState());
-                          bomb.dropItem = false;
-                          double ang = random.nextDouble() * Mth.TWO_PI;
-                          double spd = 0.25D + random.nextDouble() * 0.45D;
-                          bomb.setDeltaMovement(Math.cos(ang) * spd, 0.85D + random.nextDouble() * 0.55D, Math.sin(ang) * spd);
-                      }
-                  }
-
-                  if (age % 8 == 0) {
-                      List<LivingEntity> near = level().getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(7.5D));
-                      for (LivingEntity le : near) {
-                          if (le instanceof Player p && p.isCreative()) continue;
-                          le.hurt(level().damageSources().inFire(), 3.0F);
-                          le.setSecondsOnFire(4);
-                      }
-                  }
-              }
-
-              private void buildCalderaChunk() {
-                  BlockPos c = blockPosition();
-                  for (int i = 0; i < 6; i++) {
-                      double ang = random.nextDouble() * Mth.TWO_PI;
-                      double r = 2.0D + random.nextDouble() * 4.5D;
-                      int dx = Mth.floor(Math.cos(ang) * r);
-                      int dz = Mth.floor(Math.sin(ang) * r);
-                      int h = r < 3.6D ? 2 : 1;
-                      for (int dy = 0; dy <= h; dy++) {
-                          BlockPos p = c.offset(dx, dy, dz);
-                          BlockState st = level().getBlockState(p);
-                          if (st.isAir() || (st.getDestroySpeed(level(), p) >= 0.0F && st.getDestroySpeed(level(), p) < 20.0F && !st.hasBlockEntity())) {
-                              BlockState fill = (r < 2.6D && dy == h) ? Blocks.MAGMA_BLOCK.defaultBlockState()
-                                  : (random.nextInt(3) == 0 ? Blocks.BLACKSTONE.defaultBlockState() : Blocks.BASALT.defaultBlockState());
-                              level().setBlock(p, fill, 2);
-                          }
-                      }
-                  }
-              }
-
-              @Override
-              public boolean isPickable() { return false; }
-
-              @Override
-              public boolean isPushable() { return false; }
-
-              @Override
-              public boolean isAttackable() { return false; }
-
-              @Override
-              public boolean shouldRenderAtSqrDistance(double distSqr) { return distSqr < 280.0D * 280.0D; }
-
-              @Override
-              public AABB getBoundingBoxForCulling() { return getBoundingBox().inflate(65.0D, 85.0D, 65.0D); }
-
-              @Override
-              protected void readAdditionalSaveData(CompoundTag tag) {
-                  this.entityData.set(DATA_AGE, tag.getInt("Age"));
-              }
-
-              @Override
-              protected void addAdditionalSaveData(CompoundTag tag) {
-                  tag.putInt("Age", getAge());
-              }
-
-              @Override
-              public Packet<ClientGamePacketListener> getAddEntityPacket() {
-                  return NetworkHooks.getEntitySpawningPacket(this);
-              }
-          }
-          ''')
-
-          write_text(f"{JAVA}/entity/EarthquakeEntity.java", r'''
-          package com.realdisasters.entity;
-
-          import com.realdisasters.registry.ModSounds;
-          import java.util.List;
-          import net.minecraft.core.BlockPos;
-          import net.minecraft.nbt.CompoundTag;
-          import net.minecraft.network.protocol.Packet;
-          import net.minecraft.network.protocol.game.ClientGamePacketListener;
-          import net.minecraft.network.syncher.EntityDataAccessor;
-          import net.minecraft.network.syncher.EntityDataSerializers;
-          import net.minecraft.network.syncher.SynchedEntityData;
-          import net.minecraft.sounds.SoundSource;
-          import net.minecraft.util.Mth;
-          import net.minecraft.world.entity.Entity;
-          import net.minecraft.world.entity.EntityType;
-          import net.minecraft.world.entity.player.Player;
-          import net.minecraft.world.level.Level;
-          import net.minecraft.world.level.block.Blocks;
-          import net.minecraft.world.level.block.state.BlockState;
-          import net.minecraft.world.level.levelgen.Heightmap;
-          import net.minecraft.world.phys.AABB;
-          import net.minecraftforge.network.NetworkHooks;
-
-          public class EarthquakeEntity extends Entity {
-              private static final EntityDataAccessor<Integer> DATA_AGE =
-                  SynchedEntityData.defineId(EarthquakeEntity.class, EntityDataSerializers.INT);
-              private static final EntityDataAccessor<Float> DATA_YAW =
-                  SynchedEntityData.defineId(EarthquakeEntity.class, EntityDataSerializers.FLOAT);
-              private static final EntityDataAccessor<Integer> DATA_SEED =
-                  SynchedEntityData.defineId(EarthquakeEntity.class, EntityDataSerializers.INT);
-
-              public static final int MAX_AGE = 340;
-              public static final int HALF_LEN = 22;
-
-              public EarthquakeEntity(EntityType<?> type, Level level) {
-                  super(type, level);
-                  this.noCulling = true;
-                  if (!level.isClientSide) {
-                      this.entityData.set(DATA_SEED, level.random.nextInt(10000));
-                  }
-              }
-
-              @Override
-              protected void defineSynchedData() {
-                  this.entityData.define(DATA_AGE, 0);
-                  this.entityData.define(DATA_YAW, 0.0F);
-                  this.entityData.define(DATA_SEED, 77);
-              }
-
-              public int getAge() { return this.entityData.get(DATA_AGE); }
-              public float getFaultYaw() { return this.entityData.get(DATA_YAW); }
-              public void setFaultYaw(float yaw) { this.entityData.set(DATA_YAW, yaw); }
-              public int getSeed() { return this.entityData.get(DATA_SEED); }
-
-              public static float getFaultOffset(float along, int seed) {
-                  return Mth.sin(along * 0.24F + seed * 0.13F) * 2.8F
-                       + Mth.cos(along * 0.55F + seed * 0.37F) * 1.15F;
-              }
-
-              public float getProgress() {
-                  return Mth.clamp(getAge() / 176.0F, 0.0F, 1.0F);
-              }
-
-              @Override
-              public void tick() {
-                  super.tick();
-                  if (level().isClientSide) return;
-
-                  int age = getAge() + 1;
-                  this.entityData.set(DATA_AGE, age);
-                  if (age >= MAX_AGE) {
-                      this.discard();
-                      return;
-                  }
-
-                  if (age % 48 == 1) {
-                      level().playSound(null, getX(), getY(), getZ(),
-                          ModSounds.EARTHQUAKE_RUMBLE.get(), SoundSource.WEATHER, 7.5F, 0.85F + random.nextFloat() * 0.2F);
-                  }
-
-                  if (age <= 176 && age % 4 == 0) {
-                      int step = age / 4;
-                      float along = -HALF_LEN + step;
-                      carveFaultSlice(along);
-                  }
-
-                  if (age % 8 == 0 && age < MAX_AGE - 40) {
-                      List<Entity> list = level().getEntities(this, getBoundingBox().inflate(36.0D),
-                          e -> !(e instanceof EarthquakeEntity) && e.isAlive() && e.onGround());
-                      for (Entity e : list) {
-                          if (e instanceof Player p && p.getAbilities().flying) continue;
-                          e.setDeltaMovement(
-                              e.getDeltaMovement().x + (random.nextDouble() - 0.5D) * 0.35D,
-                              0.22D + random.nextDouble() * 0.16D,
-                              e.getDeltaMovement().z + (random.nextDouble() - 0.5D) * 0.35D
-                          );
-                          e.hurtMarked = true;
-                      }
-                  }
-              }
-
-              private void carveFaultSlice(float along) {
-                  float rad = getFaultYaw() * Mth.DEG_TO_RAD;
-                  double fx = -Mth.sin(rad);
-                  double fz = Mth.cos(rad);
-                  double rx = Mth.cos(rad);
-                  double rz = Mth.sin(rad);
-                  float sideOff = getFaultOffset(along, getSeed());
-
-                  double cx = getX() + fx * along + rx * sideOff;
-                  double cz = getZ() + fz * along + rz * sideOff;
-                  int surfY = level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, Mth.floor(cx), Mth.floor(cz));
-
-                  float edgeFade = 1.0F - Math.abs(along) / (HALF_LEN + 2.0F);
-                  int depth = Math.max(3, Mth.floor(9.0F * edgeFade));
-                  BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
-
-                  for (int w = -1; w <= 1; w++) {
-                      int bx = Mth.floor(cx + rx * w);
-                      int bz = Mth.floor(cz + rz * w);
-                      int localDepth = (w == 0) ? depth : Math.max(2, depth - 2);
-                      for (int dy = 1; dy >= -localDepth; dy--) {
-                          mpos.set(bx, surfY + dy, bz);
-                          BlockState st = level().getBlockState(mpos);
-                          if (st.isAir() || !st.getFluidState().isEmpty() || st.hasBlockEntity()) continue;
-                          float hard = st.getDestroySpeed(level(), mpos);
-                          if (hard >= 0.0F && hard < 40.0F) {
-                              level().setBlock(mpos, Blocks.AIR.defaultBlockState(), 2);
-                          }
-                      }
-                  }
-              }
-
-              @Override
-              public boolean isPickable() { return false; }
-
-              @Override
-              public boolean isPushable() { return false; }
-
-              @Override
-              public boolean isAttackable() { return false; }
-
-              @Override
-              public boolean shouldRenderAtSqrDistance(double distSqr) { return distSqr < 260.0D * 260.0D; }
-
-              @Override
-              public AABB getBoundingBoxForCulling() { return getBoundingBox().inflate(45.0D, 30.0D, 45.0D); }
-
-              @Override
-              protected void readAdditionalSaveData(CompoundTag tag) {
-                  this.entityData.set(DATA_AGE, tag.getInt("Age"));
-                  this.entityData.set(DATA_YAW, tag.getFloat("FaultYaw"));
-                  this.entityData.set(DATA_SEED, tag.getInt("Seed"));
-              }
-
-              @Override
-              protected void addAdditionalSaveData(CompoundTag tag) {
-                  tag.putInt("Age", getAge());
-                  tag.putFloat("FaultYaw", getFaultYaw());
-                  tag.putInt("Seed", getSeed());
-              }
-
-              @Override
-              public Packet<ClientGamePacketListener> getAddEntityPacket() {
-                  return NetworkHooks.getEntitySpawningPacket(this);
-              }
-          }
-          ''')
-
-          # ==========================================================
-          # 5. RENDERIZACAO 3D ULTRA-REALISTA E OTIMIZADA (CLIENT)
-          # ==========================================================
-          write_text(f"{JAVA}/client/MeshUtils.java", r'''
-          package com.realdisasters.client;
-
-          import com.mojang.blaze3d.vertex.PoseStack;
-          import com.mojang.blaze3d.vertex.VertexConsumer;
-          import net.minecraft.client.renderer.LightTexture;
-          import net.minecraft.client.renderer.texture.OverlayTexture;
-          import net.minecraft.util.Mth;
-          import org.joml.Matrix3f;
-          import org.joml.Matrix4f;
-          import org.joml.Quaternionf;
-
-          public final class MeshUtils {
-              private static final float[] COS16 = new float[17];
-              private static final float[] SIN16 = new float[17];
-              private static final float[] COS20 = new float[21];
-              private static final float[] SIN20 = new float[21];
-
-              static {
-                  for (int i = 0; i <= 16; i++) {
-                      float a = (float) (i * Math.PI * 2.0 / 16.0);
-                      COS16[i] = Mth.cos(a);
-                      SIN16[i] = Mth.sin(a);
-                  }
-                  for (int i = 0; i <= 20; i++) {
-                      float a = (float) (i * Math.PI * 2.0 / 20.0);
-                      COS20[i] = Mth.cos(a);
-                      SIN20[i] = Mth.sin(a);
-                  }
-              }
-
-              public static void vtx(VertexConsumer vc, Matrix4f mat, Matrix3f norm,
-                                     float x, float y, float z, float u, float v,
-                                     float nx, float ny, float nz, int r, int g, int b, int a, int light) {
-                  vc.vertex(mat, x, y, z)
-                    .color(Mth.clamp(r, 0, 255), Mth.clamp(g, 0, 255), Mth.clamp(b, 0, 255), Mth.clamp(a, 0, 255))
-                    .uv(u, v)
-                    .overlayCoords(OverlayTexture.NO_OVERLAY)
-                    .uv2(light)
-                    .normal(norm, nx, ny, nz)
-                    .endVertex();
-              }
-
-              public static void quadDoubleSided(VertexConsumer vc, Matrix4f mat, Matrix3f norm,
-                      float x0, float y0, float z0, float u0, float v0, int r0, int g0, int b0, int a0,
-                      float x1, float y1, float z1, float u1, float v1, int r1, int g1, int b1, int a1,
-                      float x2, float y2, float z2, float u2, float v2, int r2, int g2, int b2, int a2,
-                      float x3, float y3, float z3, float u3, float v3, int r3, int g3, int b3, int a3,
-                      float nx, float ny, float nz, int light) {
-                  vtx(vc, mat, norm, x0, y0, z0, u0, v0, nx, ny, nz, r0, g0, b0, a0, light);
-                  vtx(vc, mat, norm, x1, y1, z1, u1, v1, nx, ny, nz, r1, g1, b1, a1, light);
-                  vtx(vc, mat, norm, x2, y2, z2, u2, v2, nx, ny, nz, r2, g2, b2, a2, light);
-                  vtx(vc, mat, norm, x3, y3, z3, u3, v3, nx, ny, nz, r3, g3, b3, a3, light);
-
-                  vtx(vc, mat, norm, x3, y3, z3, u3, v3, -nx, -ny, -nz, r3, g3, b3, a3, light);
-                  vtx(vc, mat, norm, x2, y2, z2, u2, v2, -nx, -ny, -nz, r2, g2, b2, a2, light);
-                  vtx(vc, mat, norm, x1, y1, z1, u1, v1, -nx, -ny, -nz, r1, g1, b1, a1, light);
-                  vtx(vc, mat, norm, x0, y0, z0, u0, v0, -nx, -ny, -nz, r0, g0, b0, a0, light);
-              }
-
-              public static void drawCurvedTube(VertexConsumer vc, PoseStack pose,
-                      float[] cx, float[] cy, float[] cz, float[] rad,
-                      int[] cr, int[] cg, int[] cb, int[] ca,
-                      int rings, boolean highDetail,
-                      float uScroll, float vScroll, float uRepeat, float vRepeat, float twist, int light) {
-                  Matrix4f mat = pose.last().pose();
-                  Matrix3f norm = pose.last().normal();
-                  int segs = highDetail ? 20 : 16;
-                  float[] cosT = highDetail ? COS20 : COS16;
-                  float[] sinT = highDetail ? SIN20 : SIN16;
-
-                  for (int ring = 0; ring < rings; ring++) {
-                      float t0 = (float) ring / (float) rings;
-                      float t1 = (float) (ring + 1) / (float) rings;
-                      float v0 = t0 * vRepeat + vScroll;
-                      float v1 = t1 * vRepeat + vScroll;
-                      float tw0 = t0 * twist;
-                      float tw1 = t1 * twist;
-
-                      for (int s = 0; s < segs; s++) {
-                          float u0 = ((float) s / segs) * uRepeat + uScroll + tw0;
-                          float u1 = ((float) (s + 1) / segs) * uRepeat + uScroll + tw0;
-                          float u0n = ((float) s / segs) * uRepeat + uScroll + tw1;
-                          float u1n = ((float) (s + 1) / segs) * uRepeat + uScroll + tw1;
-
-                          float c0 = cosT[s], s0 = sinT[s];
-                          float c1 = cosT[s + 1], s1 = sinT[s + 1];
-
-                          float x00 = cx[ring] + c0 * rad[ring];
-                          float y00 = cy[ring];
-                          float z00 = cz[ring] + s0 * rad[ring];
-
-                          float x10 = cx[ring] + c1 * rad[ring];
-                          float y10 = cy[ring];
-                          float z10 = cz[ring] + s1 * rad[ring];
-
-                          float x11 = cx[ring + 1] + c1 * rad[ring + 1];
-                          float y11 = cy[ring + 1];
-                          float z11 = cz[ring + 1] + s1 * rad[ring + 1];
-
-                          float x01 = cx[ring + 1] + c0 * rad[ring + 1];
-                          float y01 = cy[ring + 1];
-                          float z01 = cz[ring + 1] + s0 * rad[ring + 1];
-
-                          float nx = (c0 + c1) * 0.5F;
-                          float nz = (s0 + s1) * 0.5F;
-
-                          quadDoubleSided(vc, mat, norm,
-                              x00, y00, z00, u0, v0, cr[ring], cg[ring], cb[ring], ca[ring],
-                              x10, y10, z10, u1, v0, cr[ring], cg[ring], cb[ring], ca[ring],
-                              x11, y11, z11, u1n, v1, cr[ring + 1], cg[ring + 1], cb[ring + 1], ca[ring + 1],
-                              x01, y01, z01, u0n, v1, cr[ring + 1], cg[ring + 1], cb[ring + 1], ca[ring + 1],
-                              nx, 0.12F, nz, light);
-                      }
-                  }
-              }
-
-              public static void drawCloudDisk(VertexConsumer vc, PoseStack pose,
-                      float x, float y, float z, float radius, float domeHeight, float rotRad,
-                      int r, int g, int b, int a, int light) {
-                  pose.pushPose();
-                  pose.translate(x, y, z);
-                  Matrix4f mat = pose.last().pose();
-                  Matrix3f norm = pose.last().normal();
-                  float cr = Mth.cos(rotRad);
-                  float sr = Mth.sin(rotRad);
-
-                  int segs = 16;
-                  for (int s = 0; s < segs; s++) {
-                      float c0 = COS16[s], s0 = SIN16[s];
-                      float c1 = COS16[s + 1], s1 = SIN16[s + 1];
-
-                      float rx0 = c0 * cr - s0 * sr;
-                      float rz0 = c0 * sr + s0 * cr;
-                      float rx1 = c1 * cr - s1 * sr;
-                      float rz1 = c1 * sr + s1 * cr;
-
-                      float u0 = 0.5F + c0 * 0.49F;
-                      float v0 = 0.5F + s0 * 0.49F;
-                      float u1 = 0.5F + c1 * 0.49F;
-                      float v1 = 0.5F + s1 * 0.49F;
-
-                      float x0 = rx0 * radius, z0 = rz0 * radius;
-                      float x1 = rx1 * radius, z1 = rz1 * radius;
-
-                      quadDoubleSided(vc, mat, norm,
-                          0.0F, domeHeight, 0.0F, 0.5F, 0.5F, r, g, b, a,
-                          x0, 0.0F, z0, u0, v0, r, g, b, (int) (a * 0.78F),
-                          x1, 0.0F, z1, u1, v1, r, g, b, (int) (a * 0.78F),
-                          0.0F, domeHeight, 0.0F, 0.5F, 0.5F, r, g, b, a,
-                          0.0F, 1.0F, 0.0F, light);
-                  }
-                  pose.popPose();
-              }
-
-              public static void drawSphere(VertexConsumer vc, PoseStack pose,
-                      float radius, float rotX, float rotY, int r, int g, int b, int a, int light) {
-                  pose.pushPose();
-                  pose.mulPose(new Quaternionf().rotationYXZ(rotY, rotX, 0.0F));
-                  Matrix4f mat = pose.last().pose();
-                  Matrix3f norm = pose.last().normal();
-
-                  int stacks = 10;
-                  int slices = 16;
-                  for (int i = 0; i < stacks; i++) {
-                      float phi0 = (float) (-Math.PI * 0.5 + Math.PI * i / stacks);
-                      float phi1 = (float) (-Math.PI * 0.5 + Math.PI * (i + 1) / stacks);
-                      float y0 = Mth.sin(phi0), r0 = Mth.cos(phi0);
-                      float y1 = Mth.sin(phi1), r1 = Mth.cos(phi1);
-                      float v0 = (float) i / stacks;
-                      float v1 = (float) (i + 1) / stacks;
-
-                      for (int j = 0; j < slices; j++) {
-                          float u0 = (float) j / slices;
-                          float u1 = (float) (j + 1) / slices;
-                          float c0 = COS16[j], s0 = SIN16[j];
-                          float c1 = COS16[j + 1], s1 = SIN16[j + 1];
-
-                          vtx(vc, mat, norm, c0 * r0 * radius, y0 * radius, s0 * r0 * radius, u0, v0, c0 * r0, y0, s0 * r0, r, g, b, a, light);
-                          vtx(vc, mat, norm, c1 * r0 * radius, y0 * radius, s1 * r0 * radius, u1, v0, c1 * r0, y0, s1 * r0, r, g, b, a, light);
-                          vtx(vc, mat, norm, c1 * r1 * radius, y1 * radius, s1 * r1 * radius, u1, v1, c1 * r1, y1, s1 * r1, r, g, b, a, light);
-                          vtx(vc, mat, norm, c0 * r1 * radius, y1 * radius, s0 * r1 * radius, u0, v1, c0 * r1, y1, s0 * r1, r, g, b, a, light);
-                      }
-                  }
-                  pose.popPose();
-              }
-
-              public static void drawBillboard(VertexConsumer vc, PoseStack pose, Quaternionf camRot,
-                      float x, float y, float z, float size, float spinRad,
-                      int r, int g, int b, int a, int light) {
-                  pose.pushPose();
-                  pose.translate(x, y, z);
-                  pose.mulPose(camRot);
-                  if (spinRad != 0.0F) {
-                      pose.mulPose(new Quaternionf().rotationZ(spinRad));
-                  }
-                  Matrix4f mat = pose.last().pose();
-                  Matrix3f norm = pose.last().normal();
-                  float h = size * 0.5F;
-                  vtx(vc, mat, norm, -h, -h, 0.0F, 0.0F, 1.0F, 0, 0, 1, r, g, b, a, light);
-                  vtx(vc, mat, norm,  h, -h, 0.0F, 1.0F, 1.0F, 0, 0, 1, r, g, b, a, light);
-                  vtx(vc, mat, norm,  h,  h, 0.0F, 1.0F, 0.0F, 0, 0, 1, r, g, b, a, light);
-                  vtx(vc, mat, norm, -h,  h, 0.0F, 0.0F, 0.0F, 0, 0, 1, r, g, b, a, light);
-                  pose.popPose();
-              }
-
-              public static void drawBranchingLightning(VertexConsumer vc, PoseStack pose,
-                      float x0, float y0, float z0, float x1, float y1, float z1,
-                      float width, int seed, int alpha) {
-                  Matrix4f mat = pose.last().pose();
-                  Matrix3f norm = pose.last().normal();
-                  int segs = 9;
-                  float px = x0, py = y0, pz = z0;
-
-                  for (int i = 1; i <= segs; i++) {
-                      float t = (float) i / segs;
-                      float jitter = (i == segs) ? 0.0F : 2.9F;
-                      float jx = Mth.sin(seed * 13.7F + i * 7.3F) * jitter;
-                      float jz = Mth.cos(seed * 19.1F + i * 5.9F) * jitter;
-                      float nx = Mth.lerp(t, x0, x1) + jx;
-                      float ny = Mth.lerp(t, y0, y1);
-                      float nz = Mth.lerp(t, z0, z1) + jz;
-
-                      drawBoltSegment(vc, mat, norm, px, py, pz, nx, ny, nz, width, alpha);
-
-                      if (i == 3 || i == 6) {
-                          float bx = nx + Mth.sin(seed * 3.1F + i * 4.2F) * 8.5F;
-                          float by = ny - 9.0F;
-                          float bz = nz + Mth.cos(seed * 5.3F + i * 3.7F) * 8.5F;
-                          drawBoltSegment(vc, mat, norm, nx, ny, nz, bx, by, bz, width * 0.55F, (int) (alpha * 0.78F));
-                      }
-                      px = nx;
-                      py = ny;
-                      pz = nz;
-                  }
-              }
-
-              private static void drawBoltSegment(VertexConsumer vc, Matrix4f mat, Matrix3f norm,
-                      float x0, float y0, float z0, float x1, float y1, float z1, float w, int a) {
-                  int l = LightTexture.FULL_BRIGHT;
-                  quadDoubleSided(vc, mat, norm,
-                      x0 - w, y0, z0, 0.0F, 0.0F, 210, 232, 255, a,
-                      x0 + w, y0, z0, 1.0F, 0.0F, 210, 232, 255, a,
-                      x1 + w, y1, z1, 1.0F, 1.0F, 255, 255, 255, a,
-                      x1 - w, y1, z1, 0.0F, 1.0F, 255, 255, 255, a,
-                      0, 0, 1, l);
-                  quadDoubleSided(vc, mat, norm,
-                      x0, y0, z0 - w, 0.0F, 0.0F, 210, 232, 255, a,
-                      x0, y0, z0 + w, 1.0F, 0.0F, 210, 232, 255, a,
-                      x1, y1, z1 + w, 1.0F, 1.0F, 255, 255, 255, a,
-                      x1, y1, z1 - w, 0.0F, 1.0F, 255, 255, 255, a,
-                      1, 0, 0, l);
-              }
-          }
-          ''')
-
-          write_text(f"{JAVA}/client/TornadoRenderer.java", r'''
-          package com.realdisasters.client;
-
-          import com.mojang.blaze3d.vertex.PoseStack;
-          import com.mojang.blaze3d.vertex.VertexConsumer;
-          import com.realdisasters.RealDisastersMod;
-          import com.realdisasters.entity.TornadoEntity;
-          import net.minecraft.client.renderer.LightTexture;
-          import net.minecraft.client.renderer.MultiBufferSource;
-          import net.minecraft.client.renderer.RenderType;
-          import net.minecraft.client.renderer.culling.Frustum;
-          import net.minecraft.client.renderer.entity.EntityRenderer;
-          import net.minecraft.client.renderer.entity.EntityRendererProvider;
-          import net.minecraft.resources.ResourceLocation;
-          import net.minecraft.util.Mth;
-
-          public class TornadoRenderer extends EntityRenderer<TornadoEntity> {
-              private static final ResourceLocation TEX_FUNNEL = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/tornado_funnel.png");
-              private static final ResourceLocation TEX_WISP = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/tornado_outer_wisp.png");
-              private static final ResourceLocation TEX_CLOUD = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/supercell_cloud.png");
-              private static final ResourceLocation TEX_DEBRIS = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/debris_cloud.png");
-              private static final ResourceLocation TEX_LIGHTNING = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/lightning_bolt.png");
-
-              private static final int RINGS = 20;
-
-              public TornadoRenderer(EntityRendererProvider.Context ctx) {
-                  super(ctx);
-              }
-
-              @Override
-              public boolean shouldRender(TornadoEntity entity, Frustum frustum, double camX, double camY, double camZ) {
-                  return entity.distanceToSqr(camX, camY, camZ) < 280.0D * 280.0D;
-              }
-
-              @Override
-              public void render(TornadoEntity entity, float yaw, float partialTick, PoseStack pose,
-                                 MultiBufferSource buffer, int packedLight) {
-                  float time = (entity.getAge() + partialTick) * 0.05F;
-                  float intensity = entity.getIntensity(partialTick);
-                  float flash = entity.getFlash() / 8.0F;
-                  int seed = entity.getSeed();
-
-                  float totalHeight = 52.0F;
-                  float descend = Mth.clamp((entity.getAge() + partialTick) / 68.0F, 0.08F, 1.0F);
-                  float bottomY = totalHeight * (1.0F - descend);
-                  float funnelSpan = Math.max(4.0F, totalHeight - bottomY);
-
-                  float remaining = entity.getMaxAge() - (entity.getAge() + partialTick);
-                  float ropeOut = remaining < 160.0F ? Mth.clamp(remaining / 160.0F, 0.15F, 1.0F) : 1.0F;
-                  float widthScale = Mth.lerp(0.28F, 1.0F, intensity) * ropeOut;
-
-                  float[] cx = new float[RINGS + 1];
-                  float[] cy = new float[RINGS + 1];
-                  float[] cz = new float[RINGS + 1];
-                  float[] rCore = new float[RINGS + 1];
-                  float[] rMid = new float[RINGS + 1];
-                  float[] rWisp = new float[RINGS + 1];
-                  int[] cr = new int[RINGS + 1];
-                  int[] cg = new int[RINGS + 1];
-                  int[] cb = new int[RINGS + 1];
-                  int[] caCore = new int[RINGS + 1];
-                  int[] caMid = new int[RINGS + 1];
-                  int[] caWisp = new int[RINGS + 1];
-
-                  float ropeAmp = 1.0F + (1.0F - ropeOut) * 1.4F;
-                  for (int i = 0; i <= RINGS; i++) {
-                      float t = (float) i / RINGS;
-                      float y = bottomY + t * funnelSpan;
-                      cy[i] = y;
-
-                      float swayAmp = (1.8F + 3.4F * t * (1.0F - 0.35F * t)) * ropeAmp;
-                      float sx = Mth.sin(time * 0.72F + t * 3.1F + seed * 0.01F) * swayAmp
-                               + Mth.sin(time * 1.65F - t * 6.0F) * (0.45F * t);
-                      float sz = Mth.cos(time * 0.61F + t * 2.7F + seed * 0.02F) * swayAmp
-                               + Mth.cos(time * 1.45F - t * 5.2F) * (0.45F * t);
-                      cx[i] = sx;
-                      cz[i] = sz;
-
-                      float profile = 1.35F + 2.8F * (t * t) + 12.2F * (float) Math.pow(t, 4.2);
-                      rCore[i] = profile * 0.78F * widthScale;
-                      rMid[i] = profile * 1.06F * widthScale;
-                      rWisp[i] = (profile * 1.48F + 1.1F) * widthScale;
-
-                      float groundMix = Mth.clamp(1.0F - t * 3.8F, 0.0F, 1.0F) * descend;
-                      float cloudDark = Mth.clamp((t - 0.58F) / 0.42F, 0.0F, 1.0F);
-                      float litR = Mth.lerp(groundMix, 148.0F, 118.0F) * (1.0F - 0.38F * cloudDark) + flash * 85.0F;
-                      float litG = Mth.lerp(groundMix, 154.0F, 106.0F) * (1.0F - 0.36F * cloudDark) + flash * 92.0F;
-                      float litB = Mth.lerp(groundMix, 162.0F, 92.0F) * (1.0F - 0.32F * cloudDark) + flash * 105.0F;
-                      cr[i] = (int) Mth.clamp(litR, 30.0F, 255.0F);
-                      cg[i] = (int) Mth.clamp(litG, 32.0F, 255.0F);
-                      cb[i] = (int) Mth.clamp(litB, 36.0F, 255.0F);
-
-                      float endSoft = Mth.clamp(t * 7.5F, 0.0F, 1.0F) * Mth.clamp((1.0F - t) * 5.0F, 0.25F, 1.0F);
-                      caCore[i] = (int) (238.0F * intensity * endSoft);
-                      caMid[i] = (int) (165.0F * intensity * endSoft);
-                      caWisp[i] = (int) (115.0F * intensity * endSoft);
-                  }
-
-                  int cloudLight = flash > 0.1F ? LightTexture.FULL_BRIGHT : packedLight;
-
-                  VertexConsumer vcFunnel = buffer.getBuffer(RenderType.entityTranslucent(TEX_FUNNEL));
-                  MeshUtils.drawCurvedTube(vcFunnel, pose, cx, cy, cz, rCore, cr, cg, cb, caCore,
-                      RINGS, true, -time * 1.45F, -time * 0.70F, 3.0F, 2.2F, 1.6F, cloudLight);
-
-                  MeshUtils.drawCurvedTube(vcFunnel, pose, cx, cy, cz, rMid, cr, cg, cb, caMid,
-                      RINGS, false, -time * 1.05F + 0.35F, -time * 0.48F, 2.0F, 1.8F, 1.1F, cloudLight);
-
-                  VertexConsumer vcWisp = buffer.getBuffer(RenderType.entityTranslucent(TEX_WISP));
-                  MeshUtils.drawCurvedTube(vcWisp, pose, cx, cy, cz, rWisp, cr, cg, cb, caWisp,
-                      RINGS, false, -time * 1.85F, -time * 0.92F, 2.0F, 1.5F, 2.1F, cloudLight);
-
-                  if (descend > 0.72F) {
-                      float dustVis = Mth.clamp((descend - 0.72F) / 0.28F, 0.0F, 1.0F) * intensity;
-                      int dRings = 8;
-                      float[] dcx = new float[dRings + 1], dcy = new float[dRings + 1], dcz = new float[dRings + 1];
-                      float[] dr = new float[dRings + 1];
-                      int[] dcr = new int[dRings + 1], dcg = new int[dRings + 1], dcb = new int[dRings + 1], dca = new int[dRings + 1];
-                      for (int i = 0; i <= dRings; i++) {
-                          float dt = (float) i / dRings;
-                          dcx[i] = cx[0] * (1.0F - dt * 0.4F);
-                          dcy[i] = -0.5F + dt * 13.0F;
-                          dcz[i] = cz[0] * (1.0F - dt * 0.4F);
-                          dr[i] = (5.2F + 6.8F * Mth.sin(dt * Mth.PI * 0.72F)) * widthScale;
-                          dcr[i] = 152;
-                          dcg[i] = 136;
-                          dcb[i] = 118;
-                          dca[i] = (int) (215.0F * dustVis * Mth.sin(dt * Mth.PI));
-                      }
-                      VertexConsumer vcDebris = buffer.getBuffer(RenderType.entityTranslucent(TEX_DEBRIS));
-                      MeshUtils.drawCurvedTube(vcDebris, pose, dcx, dcy, dcz, dr, dcr, dcg, dcb, dca,
-                          dRings, false, -time * 1.25F, -time * 0.45F, 3.0F, 1.0F, 0.8F, packedLight);
-                  }
-
-                  float topX = cx[RINGS];
-                  float topZ = cz[RINGS];
-                  float cloudScale = Mth.lerp(0.45F, 1.0F, intensity);
-                  VertexConsumer vcCloud = buffer.getBuffer(RenderType.entityTranslucent(TEX_CLOUD));
-                  int flashBoost = (int) (flash * 95.0F);
-
-                  MeshUtils.drawCloudDisk(vcCloud, pose, topX, totalHeight - 2.0F, topZ,
-                      28.0F * cloudScale, -3.5F, time * 0.42F,
-                      Math.min(255, 84 + flashBoost), Math.min(255, 92 + flashBoost), Math.min(255, 102 + flashBoost),
-                      (int) (235 * intensity), cloudLight);
-
-                  MeshUtils.drawCloudDisk(vcCloud, pose, topX, totalHeight + 2.5F, topZ,
-                      52.0F * cloudScale, -4.0F, time * 0.24F + 1.2F,
-                      Math.min(255, 76 + flashBoost), Math.min(255, 86 + flashBoost), Math.min(255, 96 + flashBoost),
-                      (int) (242 * intensity), cloudLight);
-
-                  MeshUtils.drawCloudDisk(vcCloud, pose, topX, totalHeight + 9.0F, topZ,
-                      68.0F * cloudScale, 5.5F, time * 0.15F + 2.4F,
-                      Math.min(255, 118 + flashBoost), Math.min(255, 126 + flashBoost), Math.min(255, 136 + flashBoost),
-                      (int) (220 * intensity), cloudLight);
-
-                  MeshUtils.drawCloudDisk(vcCloud, pose, topX, totalHeight + 17.5F, topZ,
-                      84.0F * cloudScale, 9.0F, time * 0.08F + 3.7F,
-                      Math.min(255, 178 + flashBoost), Math.min(255, 184 + flashBoost), Math.min(255, 194 + flashBoost),
-                      (int) (185 * intensity), cloudLight);
-
-                  if (flash > 0.15F) {
-                      int boltSeed = seed + (entity.getAge() / 10);
-                      float bAng = (boltSeed * 1.618F) % Mth.TWO_PI;
-                      float bDist = 14.0F + (boltSeed % 18);
-                      float bx = topX + Mth.cos(bAng) * bDist;
-                      float bz = topZ + Mth.sin(bAng) * bDist;
-                      VertexConsumer vcBolt = buffer.getBuffer(RenderType.eyes(TEX_LIGHTNING));
-                      MeshUtils.drawBranchingLightning(vcBolt, pose,
-                          bx, totalHeight + 2.0F, bz,
-                          bx + Mth.sin(boltSeed) * 6.0F, 0.0F, bz + Mth.cos(boltSeed) * 6.0F,
-                          0.85F, boltSeed, (int) (255.0F * flash));
-                  }
-              }
-
-              @Override
-              public ResourceLocation getTextureLocation(TornadoEntity entity) {
-                  return TEX_FUNNEL;
-              }
-          }
-          ''')
-
-          write_text(f"{JAVA}/client/MeteorRenderer.java", r'''
-          package com.realdisasters.client;
-
-          import com.mojang.blaze3d.vertex.PoseStack;
-          import com.mojang.blaze3d.vertex.VertexConsumer;
-          import com.realdisasters.RealDisastersMod;
-          import com.realdisasters.entity.MeteorEntity;
-          import net.minecraft.client.renderer.LightTexture;
-          import net.minecraft.client.renderer.MultiBufferSource;
-          import net.minecraft.client.renderer.RenderType;
-          import net.minecraft.client.renderer.culling.Frustum;
-          import net.minecraft.client.renderer.entity.EntityRenderer;
-          import net.minecraft.client.renderer.entity.EntityRendererProvider;
-          import net.minecraft.resources.ResourceLocation;
-          import net.minecraft.util.Mth;
-
-          public class MeteorRenderer extends EntityRenderer<MeteorEntity> {
-              private static final ResourceLocation TEX_ROCK = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/meteor_rock.png");
-              private static final ResourceLocation TEX_PLASMA = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/plasma_fire.png");
-              private static final ResourceLocation TEX_SHOCK = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/shockwave_ring.png");
-              private static final ResourceLocation TEX_ASH = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/volcanic_ash.png");
-
-              public MeteorRenderer(EntityRendererProvider.Context ctx) {
-                  super(ctx);
-              }
-
-              @Override
-              public boolean shouldRender(MeteorEntity entity, Frustum frustum, double camX, double camY, double camZ) {
-                  return entity.distanceToSqr(camX, camY, camZ) < 300.0D * 300.0D;
-              }
-
-              @Override
-              public void render(MeteorEntity entity, float yaw, float partialTick, PoseStack pose,
-                                 MultiBufferSource buffer, int packedLight) {
-                  int imp = entity.getImpactTick();
-                  float time = (entity.tickCount + partialTick) * 0.08F;
-
-                  if (imp < 0) {
-                      VertexConsumer vcRock = buffer.getBuffer(RenderType.entitySolid(TEX_ROCK));
-                      MeshUtils.drawSphere(vcRock, pose, 3.6F, time * 1.4F, time * 2.1F, 255, 255, 255, 255, LightTexture.FULL_BRIGHT);
-
-                      float bx = -entity.getDirX();
-                      float by = -entity.getDirY();
-                      float bz = -entity.getDirZ();
-                      int rings = 10;
-                      float[] cx = new float[rings + 1], cy = new float[rings + 1], cz = new float[rings + 1], rad = new float[rings + 1];
-                      int[] cr = new int[rings + 1], cg = new int[rings + 1], cb = new int[rings + 1], ca = new int[rings + 1];
-                      for (int i = 0; i <= rings; i++) {
-                          float t = (float) i / rings;
-                          float dist = -2.2F + t * 28.0F;
-                          cx[i] = bx * dist;
-                          cy[i] = by * dist;
-                          cz[i] = bz * dist;
-                          rad[i] = (i == 0) ? 1.8F : (4.3F * (1.0F - t * 0.72F));
-                          cr[i] = 255;
-                          cg[i] = (int) Mth.lerp(t, 240.0F, 110.0F);
-                          cb[i] = (int) Mth.lerp(t, 200.0F, 35.0F);
-                          ca[i] = (int) (235.0F * (1.0F - t));
-                      }
-                      VertexConsumer vcPlasma = buffer.getBuffer(RenderType.entityTranslucent(TEX_PLASMA));
-                      MeshUtils.drawCurvedTube(vcPlasma, pose, cx, cy, cz, rad, cr, cg, cb, ca,
-                          rings, false, time * 0.5F, -time * 2.6F, 2.0F, 1.5F, 0.4F, LightTexture.FULL_BRIGHT);
-                  } else {
-                      float t = Mth.clamp((imp + partialTick) / 64.0F, 0.0F, 1.0F);
-                      float fade = 1.0F - t;
-
-                      if (t < 0.55F) {
-                          float ft = t / 0.55F;
-                          float fireR = 5.0F + ft * 24.0F;
-                          VertexConsumer vcFire = buffer.getBuffer(RenderType.entityTranslucent(TEX_PLASMA));
-                          MeshUtils.drawSphere(vcFire, pose, fireR, time * 0.4F, time * 0.7F,
-                              255, (int) Mth.lerp(ft, 245, 110), (int) Mth.lerp(ft, 210, 40),
-                              (int) (240 * (1.0F - ft)), LightTexture.FULL_BRIGHT);
-                      }
-
-                      float shockR = 6.0F + t * 58.0F;
-                      VertexConsumer vcShock = buffer.getBuffer(RenderType.entityTranslucent(TEX_SHOCK));
-                      MeshUtils.drawCloudDisk(vcShock, pose, 0.0F, 2.5F + t * 5.0F, 0.0F,
-                          shockR, 2.2F, time * 0.25F, 255, 240, 220, (int) (230 * fade * fade), LightTexture.FULL_BRIGHT);
-
-                      VertexConsumer vcAsh = buffer.getBuffer(RenderType.entityTranslucent(TEX_ASH));
-                      MeshUtils.drawCloudDisk(vcAsh, pose, 0.0F, 4.0F + t * 34.0F, 0.0F,
-                          10.0F + t * 24.0F, 6.0F, time * 0.15F, 145, 125, 115, (int) (215 * fade), packedLight);
-                  }
-              }
-
-              @Override
-              public ResourceLocation getTextureLocation(MeteorEntity entity) {
-                  return TEX_ROCK;
-              }
-          }
-          ''')
-
-          write_text(f"{JAVA}/client/TsunamiRenderer.java", r'''
-          package com.realdisasters.client;
-
-          import com.mojang.blaze3d.vertex.PoseStack;
-          import com.mojang.blaze3d.vertex.VertexConsumer;
-          import com.realdisasters.RealDisastersMod;
-          import com.realdisasters.entity.TsunamiEntity;
-          import net.minecraft.client.renderer.MultiBufferSource;
-          import net.minecraft.client.renderer.RenderType;
-          import net.minecraft.client.renderer.culling.Frustum;
-          import net.minecraft.client.renderer.entity.EntityRenderer;
-          import net.minecraft.client.renderer.entity.EntityRendererProvider;
-          import net.minecraft.resources.ResourceLocation;
-          import net.minecraft.util.Mth;
-          import org.joml.Matrix3f;
-          import org.joml.Matrix4f;
-          import org.joml.Quaternionf;
-
-          public class TsunamiRenderer extends EntityRenderer<TsunamiEntity> {
-              private static final ResourceLocation TEX_WATER = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/tsunami_water.png");
-
-              public TsunamiRenderer(EntityRendererProvider.Context ctx) {
-                  super(ctx);
-              }
-
-              @Override
-              public boolean shouldRender(TsunamiEntity entity, Frustum frustum, double camX, double camY, double camZ) {
-                  return entity.distanceToSqr(camX, camY, camZ) < 280.0D * 280.0D;
-              }
-
-              @Override
-              public void render(TsunamiEntity entity, float yaw, float partialTick, PoseStack pose,
-                                 MultiBufferSource buffer, int packedLight) {
-                  float scale = entity.getScale(partialTick);
-                  if (scale <= 0.02F) return;
-
-                  float time = (entity.getAge() + partialTick) * 0.05F;
-                  pose.pushPose();
-                  pose.mulPose(new Quaternionf().rotationY(-entity.getWaveYaw() * Mth.DEG_TO_RAD));
-
-                  Matrix4f mat = pose.last().pose();
-                  Matrix3f norm = pose.last().normal();
-                  VertexConsumer vc = buffer.getBuffer(RenderType.entityTranslucent(TEX_WATER));
-
-                  int wSegs = 20;
-                  int pSegs = 12;
-                  float halfW = 19.0F;
-                  float maxH = 15.5F * scale;
-
-                  for (int wi = 0; wi < wSegs; wi++) {
-                      float wu0 = (float) wi / wSegs;
-                      float wu1 = (float) (wi + 1) / wSegs;
-                      float x0 = Mth.lerp(wu0, -halfW, halfW);
-                      float x1 = Mth.lerp(wu1, -halfW, halfW);
-                      float arch0 = Mth.sin(wu0 * Mth.PI);
-                      float arch1 = Mth.sin(wu1 * Mth.PI);
-                      float h0 = maxH * (0.35F + 0.65F * arch0);
-                      float h1 = maxH * (0.35F + 0.65F * arch1);
-                      float curveZ0 = -4.2F * (1.0F - arch0);
-                      float curveZ1 = -4.2F * (1.0F - arch1);
-
-                      for (int pi = 0; pi < pSegs; pi++) {
-                          float pt0 = (float) pi / pSegs;
-                          float pt1 = (float) (pi + 1) / pSegs;
-
-                          float y00 = waveY(pt0) * h0 + Mth.sin(time * 2.2F + wu0 * 9.0F) * 0.45F * arch0;
-                          float z00 = waveZ(pt0) * scale + curveZ0;
-                          float y10 = waveY(pt0) * h1 + Mth.sin(time * 2.2F + wu1 * 9.0F) * 0.45F * arch1;
-                          float z10 = waveZ(pt0) * scale + curveZ1;
-                          float y11 = waveY(pt1) * h1 + Mth.sin(time * 2.2F + wu1 * 9.0F) * 0.45F * arch1;
-                          float z11 = waveZ(pt1) * scale + curveZ1;
-                          float y01 = waveY(pt1) * h0 + Mth.sin(time * 2.2F + wu0 * 9.0F) * 0.45F * arch0;
-                          float z01 = waveZ(pt1) * scale + curveZ0;
-
-                          float u0 = wu0 * 4.0F;
-                          float u1 = wu1 * 4.0F;
-                          float v0 = pt0 * 1.4F - time * 0.9F;
-                          float v1 = pt1 * 1.4F - time * 0.9F;
-
-                          int a0 = (int) (232.0F * scale * Mth.clamp(arch0 * 3.0F, 0.15F, 1.0F));
-                          int a1 = (int) (232.0F * scale * Mth.clamp(arch1 * 3.0F, 0.15F, 1.0F));
-                          int c0 = pt0 > 0.62F ? 255 : 225;
-                          int c1 = pt1 > 0.62F ? 255 : 225;
-
-                          MeshUtils.quadDoubleSided(vc, mat, norm,
-                              x0, y00, z00, u0, v0, c0, 240, 255, a0,
-                              x1, y10, z10, u1, v0, c0, 240, 255, a1,
-                              x1, y11, z11, u1, v1, c1, 245, 255, a1,
-                              x0, y01, z01, u0, v1, c1, 245, 255, a0,
-                              0.0F, 0.35F, 0.94F, packedLight);
-                      }
-                  }
-
-                  pose.popPose();
-              }
-
-              private static float waveY(float t) {
-                  if (t < 0.78F) {
-                      return Mth.sin((t / 0.78F) * Mth.HALF_PI);
-                  }
-                  float ct = (t - 0.78F) / 0.22F;
-                  return 1.0F - 0.28F * ct * ct;
-              }
-
-              private static float waveZ(float t) {
-                  if (t < 0.45F) {
-                      return Mth.lerp(t / 0.45F, -8.0F, 1.8F);
-                  }
-                  float ct = (t - 0.45F) / 0.55F;
-                  return 1.8F + Mth.sin(ct * Mth.PI * 0.85F) * 5.8F;
-              }
-
-              @Override
-              public ResourceLocation getTextureLocation(TsunamiEntity entity) {
-                  return TEX_WATER;
-              }
-          }
-          ''')
-
-          write_text(f"{JAVA}/client/VolcanoRenderer.java", r'''
-          package com.realdisasters.client;
-
-          import com.mojang.blaze3d.vertex.PoseStack;
-          import com.mojang.blaze3d.vertex.VertexConsumer;
-          import com.realdisasters.RealDisastersMod;
-          import com.realdisasters.entity.VolcanoEntity;
-          import net.minecraft.client.renderer.LightTexture;
-          import net.minecraft.client.renderer.MultiBufferSource;
-          import net.minecraft.client.renderer.RenderType;
-          import net.minecraft.client.renderer.culling.Frustum;
-          import net.minecraft.client.renderer.entity.EntityRenderer;
-          import net.minecraft.client.renderer.entity.EntityRendererProvider;
-          import net.minecraft.resources.ResourceLocation;
-          import net.minecraft.util.Mth;
-
-          public class VolcanoRenderer extends EntityRenderer<VolcanoEntity> {
-              private static final ResourceLocation TEX_ASH = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/volcanic_ash.png");
-              private static final ResourceLocation TEX_PLASMA = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/plasma_fire.png");
-              private static final ResourceLocation TEX_CLOUD = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/supercell_cloud.png");
-              private static final ResourceLocation TEX_LIGHTNING = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/lightning_bolt.png");
-
-              public VolcanoRenderer(EntityRendererProvider.Context ctx) {
-                  super(ctx);
-              }
-
-              @Override
-              public boolean shouldRender(VolcanoEntity entity, Frustum frustum, double camX, double camY, double camZ) {
-                  return entity.distanceToSqr(camX, camY, camZ) < 280.0D * 280.0D;
-              }
-
-              @Override
-              public void render(VolcanoEntity entity, float yaw, float partialTick, PoseStack pose,
-                                 MultiBufferSource buffer, int packedLight) {
-                  float time = (entity.getAge() + partialTick) * 0.05F;
-                  float intensity = entity.getIntensity(partialTick);
-                  float pulse = entity.getPulse() / 9.0F;
-
-                  int fRings = 8;
-                  float[] fcx = new float[fRings + 1], fcy = new float[fRings + 1], fcz = new float[fRings + 1], fr = new float[fRings + 1];
-                  int[] fcr = new int[fRings + 1], fcg = new int[fRings + 1], fcb = new int[fRings + 1], fca = new int[fRings + 1];
-                  for (int i = 0; i <= fRings; i++) {
-                      float t = (float) i / fRings;
-                      fcx[i] = Mth.sin(time * 2.0F + t * 4.0F) * 0.5F * t;
-                      fcy[i] = 1.0F + t * (14.5F + pulse * 4.0F) * intensity;
-                      fcz[i] = Mth.cos(time * 1.8F + t * 3.5F) * 0.5F * t;
-                      fr[i] = (2.6F - 1.2F * t + 0.9F * Mth.sin(t * Mth.PI)) * intensity;
-                      fcr[i] = 255;
-                      fcg[i] = (int) Mth.lerp(t, 235.0F, 95.0F);
-                      fcb[i] = (int) Mth.lerp(t, 160.0F, 25.0F);
-                      fca[i] = (int) (235.0F * (1.0F - t * 0.78F) * intensity);
-                  }
-                  VertexConsumer vcFire = buffer.getBuffer(RenderType.entityTranslucent(TEX_PLASMA));
-                  MeshUtils.drawCurvedTube(vcFire, pose, fcx, fcy, fcz, fr, fcr, fcg, fcb, fca,
-                      fRings, false, time * 0.35F, time * 2.2F, 2.0F, 1.4F, 0.3F, LightTexture.FULL_BRIGHT);
-
-                  int aRings = 16;
-                  float[] acx = new float[aRings + 1], acy = new float[aRings + 1], acz = new float[aRings + 1], ar = new float[aRings + 1];
-                  int[] acr = new int[aRings + 1], acg = new int[aRings + 1], acb = new int[aRings + 1], aca = new int[aRings + 1];
-                  for (int i = 0; i <= aRings; i++) {
-                      float t = (float) i / aRings;
-                      acx[i] = Mth.sin(time * 0.5F + t * 2.8F) * (2.6F * t);
-                      acy[i] = 2.0F + t * 54.0F * intensity;
-                      acz[i] = Mth.cos(time * 0.45F + t * 2.3F) * (2.6F * t);
-                      ar[i] = (3.4F + 9.5F * (t * t) + 1.4F * Mth.sin(t * 14.0F - time * 3.0F)) * intensity;
-                      float glow = Mth.clamp(1.0F - t * 2.6F, 0.0F, 1.0F);
-                      acr[i] = (int) Mth.clamp(90.0F + 150.0F * glow + pulse * 65.0F, 35, 255);
-                      acg[i] = (int) Mth.clamp(82.0F + 65.0F * glow + pulse * 45.0F, 32, 255);
-                      acb[i] = (int) Mth.clamp(80.0F + 18.0F * glow + pulse * 30.0F, 32, 255);
-                      aca[i] = (int) (235.0F * intensity * Mth.clamp((1.0F - t) * 4.0F, 0.35F, 1.0F));
-                  }
-                  VertexConsumer vcAsh = buffer.getBuffer(RenderType.entityTranslucent(TEX_ASH));
-                  MeshUtils.drawCurvedTube(vcAsh, pose, acx, acy, acz, ar, acr, acg, acb, aca,
-                      aRings, false, time * 0.12F, time * 0.95F, 2.0F, 2.5F, 0.2F, packedLight);
-
-                  VertexConsumer vcCloud = buffer.getBuffer(RenderType.entityTranslucent(TEX_CLOUD));
-                  MeshUtils.drawCloudDisk(vcCloud, pose, acx[aRings], 53.0F * intensity, acz[aRings],
-                      36.0F * intensity, 7.5F, time * 0.14F, 66, 60, 58, (int) (235 * intensity), packedLight);
-                  MeshUtils.drawCloudDisk(vcCloud, pose, acx[aRings], 59.0F * intensity, acz[aRings],
-                      48.0F * intensity, 9.5F, -time * 0.09F, 88, 82, 80, (int) (205 * intensity), packedLight);
-
-                  if (pulse > 0.25F) {
-                      VertexConsumer vcBolt = buffer.getBuffer(RenderType.eyes(TEX_LIGHTNING));
-                      int bSeed = entity.getAge() / 9 + 41;
-                      MeshUtils.drawBranchingLightning(vcBolt, pose,
-                          acx[aRings] + 4.0F, 52.0F * intensity, acz[aRings] - 3.0F,
-                          -3.0F, 14.0F * intensity, 4.0F, 0.75F, bSeed, (int) (255 * pulse));
-                  }
-              }
-
-              @Override
-              public ResourceLocation getTextureLocation(VolcanoEntity entity) {
-                  return TEX_ASH;
-              }
-          }
-          ''')
-
-          write_text(f"{JAVA}/client/EarthquakeRenderer.java", r'''
-          package com.realdisasters.client;
-
-          import com.mojang.blaze3d.vertex.PoseStack;
-          import com.mojang.blaze3d.vertex.VertexConsumer;
-          import com.realdisasters.RealDisastersMod;
-          import com.realdisasters.entity.EarthquakeEntity;
-          import net.minecraft.client.renderer.MultiBufferSource;
-          import net.minecraft.client.renderer.RenderType;
-          import net.minecraft.client.renderer.culling.Frustum;
-          import net.minecraft.client.renderer.entity.EntityRenderer;
-          import net.minecraft.client.renderer.entity.EntityRendererProvider;
-          import net.minecraft.resources.ResourceLocation;
-          import net.minecraft.util.Mth;
-          import org.joml.Quaternionf;
-
-          public class EarthquakeRenderer extends EntityRenderer<EarthquakeEntity> {
-              private static final ResourceLocation TEX_DEBRIS = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/debris_cloud.png");
-              private static final ResourceLocation TEX_SHOCK = new ResourceLocation(RealDisastersMod.MODID, "textures/entity/shockwave_ring.png");
-
-              public EarthquakeRenderer(EntityRendererProvider.Context ctx) {
-                  super(ctx);
-              }
-
-              @Override
-              public boolean shouldRender(EarthquakeEntity entity, Frustum frustum, double camX, double camY, double camZ) {
-                  return entity.distanceToSqr(camX, camY, camZ) < 260.0D * 260.0D;
-              }
-
-              @Override
-              public void render(EarthquakeEntity entity, float yaw, float partialTick, PoseStack pose,
-                                 MultiBufferSource buffer, int packedLight) {
-                  float age = entity.getAge() + partialTick;
-                  float fade = age > EarthquakeEntity.MAX_AGE - 70.0F
-                      ? Mth.clamp((EarthquakeEntity.MAX_AGE - age) / 70.0F, 0.0F, 1.0F)
-                      : Mth.clamp(age / 20.0F, 0.1F, 1.0F);
-                  float progress = entity.getProgress();
-                  float time = age * 0.04F;
-
-                  float rad = entity.getFaultYaw() * Mth.DEG_TO_RAD;
-                  float fx = -Mth.sin(rad);
-                  float fz = Mth.cos(rad);
-                  float rx = Mth.cos(rad);
-                  float rz = Mth.sin(rad);
-                  int seed = entity.getSeed();
-
-                  float waveT = (age % 50.0F) / 50.0F;
-                  VertexConsumer vcShock = buffer.getBuffer(RenderType.entityTranslucent(TEX_SHOCK));
-                  MeshUtils.drawCloudDisk(vcShock, pose, 0.0F, 0.35F, 0.0F,
-                      3.0F + waveT * 30.0F, 0.2F, time * 0.2F, 185, 168, 145,
-                      (int) (130.0F * (1.0F - waveT) * fade), packedLight);
-
-                  VertexConsumer vcDust = buffer.getBuffer(RenderType.entityTranslucent(TEX_DEBRIS));
-                  Quaternionf camRot = this.entityRenderDispatcher.cameraOrientation();
-                  int maxPuffs = Math.max(2, (int) (18 * progress));
-
-                  for (int i = 0; i < maxPuffs; i++) {
-                      float along = -EarthquakeEntity.HALF_LEN + i * 2.5F;
-                      float sideOff = EarthquakeEntity.getFaultOffset(along, seed);
-                      float px = fx * along + rx * sideOff;
-                      float pz = fz * along + rz * sideOff;
-                      float cycle = (time * 0.75F + i * 0.29F) % 1.0F;
-                      float py = 1.2F + cycle * 6.5F;
-                      float size = 4.8F + cycle * 6.0F;
-                      int alpha = (int) (185.0F * fade * Mth.sin(cycle * Mth.PI));
-                      MeshUtils.drawBillboard(vcDust, pose, camRot, px, py, pz, size,
-                          time * 0.4F + i, 152, 136, 118, alpha, packedLight);
-                  }
-              }
-
-              @Override
-              public ResourceLocation getTextureLocation(EarthquakeEntity entity) {
-                  return TEX_DEBRIS;
-              }
-          }
-          ''')
-
-          write_text(f"{JAVA}/client/ClientModEvents.java", r'''
-          package com.realdisasters.client;
-
-          import com.realdisasters.RealDisastersMod;
-          import com.realdisasters.registry.ModEntities;
-          import net.minecraftforge.api.distmarker.Dist;
-          import net.minecraftforge.client.event.EntityRenderersEvent;
-          import net.minecraftforge.eventbus.api.SubscribeEvent;
-          import net.minecraftforge.fml.common.Mod;
-
-          @Mod.EventBusSubscriber(modid = RealDisastersMod.MODID, value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.MOD)
-          public class ClientModEvents {
-              @SubscribeEvent
-              public static void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {
-                  event.registerEntityRenderer(ModEntities.TORNADO.get(), TornadoRenderer::new);
-                  event.registerEntityRenderer(ModEntities.METEOR.get(), MeteorRenderer::new);
-                  event.registerEntityRenderer(ModEntities.TSUNAMI.get(), TsunamiRenderer::new);
-                  event.registerEntityRenderer(ModEntities.VOLCANO.get(), VolcanoRenderer::new);
-                  event.registerEntityRenderer(ModEntities.EARTHQUAKE.get(), EarthquakeRenderer::new);
-              }
-          }
-          ''')
-
-          write_text(f"{JAVA}/client/ClientForgeEvents.java", r'''
-          package com.realdisasters.client;
-
-          import com.realdisasters.RealDisastersMod;
-          import com.realdisasters.entity.EarthquakeEntity;
-          import com.realdisasters.entity.MeteorEntity;
-          import com.realdisasters.entity.TornadoEntity;
-          import com.realdisasters.entity.TsunamiEntity;
-          import com.realdisasters.entity.VolcanoEntity;
-          import java.util.List;
-          import net.minecraft.client.Minecraft;
-          import net.minecraft.util.Mth;
-          import net.minecraft.world.entity.Entity;
-          import net.minecraftforge.api.distmarker.Dist;
-          import net.minecraftforge.client.event.ViewportEvent;
-          import net.minecraftforge.event.TickEvent;
-          import net.minecraftforge.eventbus.api.SubscribeEvent;
-          import net.minecraftforge.fml.common.Mod;
-
-          @Mod.EventBusSubscriber(modid = RealDisastersMod.MODID, value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.FORGE)
-          public class ClientForgeEvents {
-              private static float targetShake = 0.0F;
-              private static float currentShake = 0.0F;
-              private static float targetFogMix = 0.0F;
-              private static float currentFogMix = 0.0F;
-              private static float fogR = 0.20F, fogG = 0.24F, fogB = 0.28F;
-              private static int tickCounter = 0;
-
-              @SubscribeEvent
-              public static void onClientTick(TickEvent.ClientTickEvent event) {
-                  if (event.phase != TickEvent.Phase.END) return;
-                  Minecraft mc = Minecraft.getInstance();
-                  if (mc.level == null || mc.player == null || mc.isPaused()) {
-                      targetShake = 0.0F;
-                      targetFogMix = 0.0F;
-                      return;
-                  }
-
-                  tickCounter++;
-                  if (tickCounter % 4 == 0) {
-                      float maxShake = 0.0F;
-                      float maxFog = 0.0F;
-                      float fr = 0.20F, fg = 0.24F, fb = 0.28F;
-
-                      List<Entity> disasters = mc.level.getEntitiesOfClass(Entity.class,
-                          mc.player.getBoundingBox().inflate(135.0D),
-                          e -> e instanceof TornadoEntity || e instanceof MeteorEntity
-                              || e instanceof TsunamiEntity || e instanceof VolcanoEntity
-                              || e instanceof EarthquakeEntity);
-
-                      for (Entity e : disasters) {
-                          double d = Math.sqrt(e.distanceToSqr(mc.player));
-                          if (e instanceof TornadoEntity t && d < 125.0D) {
-                              float prox = (float) (1.0D - d / 125.0D) * t.getIntensity(0.0F);
-                              maxShake = Math.max(maxShake, prox * 0.95F);
-                              if (prox * 0.68F > maxFog) {
-                                  maxFog = prox * 0.68F;
-                                  fr = 0.20F; fg = 0.25F; fb = 0.27F;
-                              }
-                          } else if (e instanceof EarthquakeEntity && d < 90.0D) {
-                              float prox = (float) (1.0D - d / 90.0D);
-                              maxShake = Math.max(maxShake, prox * 2.15F);
-                              if (prox * 0.50F > maxFog) {
-                                  maxFog = prox * 0.50F;
-                                  fr = 0.36F; fg = 0.32F; fb = 0.26F;
-                              }
-                          } else if (e instanceof VolcanoEntity v && d < 120.0D) {
-                              float prox = (float) (1.0D - d / 120.0D) * v.getIntensity(0.0F);
-                              maxShake = Math.max(maxShake, prox * 0.85F);
-                              if (prox * 0.65F > maxFog) {
-                                  maxFog = prox * 0.65F;
-                                  fr = 0.30F; fg = 0.20F; fb = 0.16F;
-                              }
-                          } else if (e instanceof MeteorEntity m && m.getImpactTick() >= 0 && m.getImpactTick() < 40 && d < 135.0D) {
-                              float prox = (float) (1.0D - d / 135.0D) * (1.0F - m.getImpactTick() / 40.0F);
-                              maxShake = Math.max(maxShake, prox * 3.0F);
-                              if (prox * 0.72F > maxFog) {
-                                  maxFog = prox * 0.72F;
-                                  fr = 0.45F; fg = 0.25F; fb = 0.14F;
-                              }
-                          } else if (e instanceof TsunamiEntity && d < 85.0D) {
-                              float prox = (float) (1.0D - d / 85.0D);
-                              maxShake = Math.max(maxShake, prox * 0.75F);
-                          }
-                      }
-
-                      targetShake = maxShake;
-                      targetFogMix = maxFog;
-                      fogR = fr;
-                      fogG = fg;
-                      fogB = fb;
-                  }
-
-                  currentShake = Mth.lerp(0.18F, currentShake, targetShake);
-                  currentFogMix = Mth.lerp(0.08F, currentFogMix, targetFogMix);
-              }
-
-              @SubscribeEvent
-              public static void onCameraAngles(ViewportEvent.ComputeCameraAngles event) {
-                  Minecraft mc = Minecraft.getInstance();
-                  if (currentShake < 0.01F || mc.isPaused()) return;
-                  double t = (tickCounter + event.getPartialTick()) * 1.85D;
-                  float amp = currentShake;
-                  event.setYaw(event.getYaw() + (float) Math.sin(t * 2.3D) * amp);
-                  event.setPitch(event.getPitch() + (float) Math.cos(t * 2.9D) * amp * 0.85F);
-                  event.setRoll(event.getRoll() + (float) Math.sin(t * 1.9D + 1.1D) * amp * 1.1F);
-              }
-
-              @SubscribeEvent
-              public static void onFogColor(ViewportEvent.ComputeFogColor event) {
-                  if (currentFogMix < 0.01F) return;
-                  float m = Mth.clamp(currentFogMix, 0.0F, 0.75F);
-                  event.setRed(Mth.lerp(m, event.getRed(), fogR));
-                  event.setGreen(Mth.lerp(m, event.getGreen(), fogG));
-                  event.setBlue(Mth.lerp(m, event.getBlue(), fogB));
-              }
-          }
-          ''')
-
-          generate_textures()
-          generate_sounds()
-          print("Projeto completo gerado com sucesso!")
-          PYEOF
-
-      - name: Compilar Mod (.jar) com ForgeGradle
-        run: gradle build --no-daemon
-
-      - name: Disponibilizar .jar nos Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: Mod-Desastres-Naturais-Reais-1.20.1-Forge
-          path: build/libs/realdisasters-*.jar
-
-      - name: Publicar Download Direto em Releases (.jar sem zip)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          JAR_FILE=$(ls build/libs/realdisasters-*.jar | head -n 1)
-          gh release delete v1.0.0 -y || true
-          git push --delete origin v1.0.0 || true
-          gh release create v1.0.0 "$JAR_FILE" \
-            --title "Desastres Naturais Reais v1.0.0 (Forge 1.20.1)" \
-            --notes "Baixe o arquivo .jar abaixo e coloque na pasta mods do Minecraft 1.20.1 Forge. Nao precisa de mods extras!"
+                  } else if (age > 35 && this.random.nextInt(78) == 0) {
+                      float bAng = random.nextFloat() * Mth.TWO_PI;
+                      this.entityData.set(DATA_BOLT_ANGLE, bAng);
+                      this.entityData.set(DATA_FLASH, 10);
+                      double bx = getX() + Math.cos(bAng) * 26.0D;
+                      double bz = getZ()
