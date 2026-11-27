@@ -28,8 +28,11 @@ jobs:
 
       - name: Instalar Python (Pillow/NumPy) e FFmpeg
         run: |
-          python3 -m pip install --quiet pillow numpy
-          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          python3 -m pip install --quiet pillow numpy imageio-ffmpeg
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo rm -f /etc/apt/sources.list.d/*microsoft* /etc/apt/sources.list.d/*azure* || true
+            (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg) || true
+          fi
 
       - name: Gerar Mod v2.0 Ultra-Realista (Malhas High-Poly, Texturas 3D-Lit e Sons)
         run: |
@@ -391,8 +394,13 @@ jobs:
                   wf.setsampwidth(2)
                   wf.setframerate(sr)
                   wf.writeframes(pcm.tobytes())
+              import shutil
+              ffmpeg_bin = shutil.which("ffmpeg")
+              if not ffmpeg_bin:
+                  import imageio_ffmpeg
+                  ffmpeg_bin = imageio_ffmpeg.get_ffmpeg_exe()
               subprocess.run(
-                  ["ffmpeg", "-y", "-loglevel", "error", "-i", wav_path, "-ac", "1", "-c:a", "libvorbis", "-q:a", "4", ogg_path],
+                  [ffmpeg_bin, "-y", "-loglevel", "error", "-i", wav_path, "-ac", "1", "-c:a", "libvorbis", "-q:a", "4", ogg_path],
                   check=True
               )
               os.remove(wav_path)
